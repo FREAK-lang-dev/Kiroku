@@ -2,7 +2,8 @@
 """Kiroku test runner (KI-001).
 
 Runs the pin check, then for each backend: the `freak test` suites, a
-build of `ki`, and CLI contract checks against that binary.
+build of `ki`, CLI contract checks against that binary, and the KI-002
+capability probe (probes/run_probes.py) against its pinned verdicts.
 
   python3 tools/run_tests.py              # LLVM and C backends
   python3 tools/run_tests.py --backend c  # one backend
@@ -87,6 +88,8 @@ def main() -> int:
         checks.expect("build ki", built.returncode == 0 and out.exists(), built.stdout[-2000:] + built.stderr[-2000:])
         if out.exists():
             cli_contract(checks, str(out))
+        probes = run([sys.executable, "probes/run_probes.py", "--backend", backend])
+        checks.expect("KI-002 probe verdicts", probes.returncode == 0, probes.stdout[-3000:] + probes.stderr[-1000:])
     if checks.failures:
         print(f"{len(checks.failures)} check(s) failed")
         return 1

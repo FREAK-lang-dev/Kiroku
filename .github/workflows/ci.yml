@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (ubuntu-latest, LLVM + C)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned FREAK toolchain
+        run: |
+          set -euo pipefail
+          read_pin() { python3 -c "import tomllib,sys; print(tomllib.load(open('toolchain.toml','rb'))['freak'][sys.argv[1]])" "$1"; }
+          release="$(read_pin release)"
+          archive="$(read_pin linux_x64_archive)"
+          sum="$(read_pin linux_x64_sha256)"
+          curl -fsSL --retry 3 -o /tmp/freak.tgz "$release/$archive"
+          echo "$sum  /tmp/freak.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/fk"
+          tar -xzf /tmp/freak.tgz -C "$RUNNER_TEMP/fk"
+          echo "$RUNNER_TEMP/fk/freak/bin" >> "$GITHUB_PATH"
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Environment manifest inputs
+        run: |
+          freak --version
+          git --version
+          clang --version | head -1
+
+      - name: Run tests
+        env:
+          FREAK_PLAIN: "1"
+        run: python3 tools/run_tests.py
+
+      - name: Environment manifest
+        env:
+          FREAK_PLAIN: "1"
+        run: build/llvm/ki doctor --env

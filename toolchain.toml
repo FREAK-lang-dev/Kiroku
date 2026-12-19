@@ -1,0 +1,22 @@
+# Kiroku toolchain pins (KI-001).
+#
+# Why: the plan (RFC 0001, section 1) builds Kiroku on the V3.5 toolchain
+# and pins the exact compiler in CI, so every result can be reproduced.
+# Change these only together: bump the version, replace both archive
+# digests from the release's SHA256SUMS, then run `python3 tools/check_pins.py`.
+# The digests are security pins and stay literal.
+
+[freak]
+version = "0.16.1"
+release = "https://github.com/FREAK-lang-dev/Freak-lang/releases/download/v0.16.1"
+linux_x64_archive = "freak-linux-x64.tar.gz"
+linux_x64_sha256 = "447bc0cc8912eae19df1e1931e436367a886a8bfc915f1715464b305e3dc932d"
+linux_arm64_archive = "freak-linux-arm64.tar.gz"
+linux_arm64_sha256 = "880e8975696aad9bd9f267291d49db9a34962fff7393e190c4c9809ac8be820d"
+
+[git]
+# Oldest Git the differential harness is allowed to compare against.
+# 2.39 is the oldest Git still shipped by a supported Debian stable
+# (bookworm) and has protocol v2 on by default plus SHA-256 repositories.
+# Raise it when a fixture needs a newer Git feature.
+minimum = "2.39.0"

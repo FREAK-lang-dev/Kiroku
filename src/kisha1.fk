@@ -1,0 +1,147 @@
+-- ===================================================================
+-- kiroku::kisha1: SHA-1 (FIPS 180-4 §6.1) for Git object IDs (KI-002)
+-- ===================================================================
+-- Git's default object format names every object by SHA-1 over
+-- "<type> <size>\0<payload>". FREAK 0.16.1 ships SHA-256 only
+-- (std::crypto, fs::sha256_bytes) and kekkai leaves SHA-1 out on purpose,
+-- so Kiroku carries its own. SHA-1 is broken for collision resistance; it
+-- is here only to read and name objects in SHA-1 repositories, exactly as
+-- Git does. Not constant time: object contents are not secrets.
+--
+-- Words are 32-bit values held in int (always 0 .. 2^32 - 1). Every sum of
+-- at most five such words stays below 2^35, far from int overflow, and is
+-- masked back to 32 bits.
+
+fixed pilot KI_SHA1_MASK = 0xFFFFFFFF
+
+task ki_rotl32(x: int, n: int) -> int {
+    give back ((x << n) | (x >> (32 - n))) & KI_SHA1_MASK
+}
+
+-- Compress one 64-byte block starting at data[at] into h (5 words).
+task ki_sha1_block(h: List<int>, w: List<int>, data: ByteBuffer, at: int) -> void {
+    pilot mut t = 0
+    repeat while t < 16 {
+        pilot p = at + t * 4
+        w[t] = (data.byte_at(p) << 24) | (data.byte_at(p + 1) << 16) | (data.byte_at(p + 2) << 8) | data.byte_at(p + 3)
+        t += 1
+    }
+    repeat while t < 80 {
+        w[t] = ki_rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
+        t += 1
+    }
+    pilot mut a = h[0]
+    pilot mut b = h[1]
+    pilot mut c = h[2]
+    pilot mut d = h[3]
+    pilot mut e = h[4]
+    t = 0
+    repeat while t < 80 {
+        pilot mut f = 0
+        pilot mut k = 0
+        if t < 20 {
+            f = (b & c) | ((b ^ KI_SHA1_MASK) & d)
+            k = 0x5A827999
+        } else if t < 40 {
+            f = b ^ c ^ d
+            k = 0x6ED9EBA1
+        } else if t < 60 {
+            f = (b & c) | (b & d) | (c & d)
+            k = 0x8F1BBCDC
+        } else {
+            f = b ^ c ^ d
+            k = 0xCA62C1D6
+        }
+        pilot temp = (ki_rotl32(a, 5) + f + e + k + w[t]) & KI_SHA1_MASK
+        e = d
+        d = c
+        c = ki_rotl32(b, 30)
+        b = a
+        a = temp
+        t += 1
+    }
+    h[0] = (h[0] + a) & KI_SHA1_MASK
+    h[1] = (h[1] + b) & KI_SHA1_MASK
+    h[2] = (h[2] + c) & KI_SHA1_MASK
+    h[3] = (h[3] + d) & KI_SHA1_MASK
+    h[4] = (h[4] + e) & KI_SHA1_MASK
+}
+
+-- The 20-byte SHA-1 digest of data[from .. from + count), appended to out.
+task ki_sha1_range(data: ByteBuffer, from: int, count: int, out: ByteBuffer) -> void {
+    pilot h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+    pilot mut w: List<int> = []
+    pilot mut i = 0
+    repeat 80 times { w.push(0) }
+    pilot whole = count / 64
+    repeat while i < whole {
+        ki_sha1_block(h, w, data, from + i * 64)
+        i += 1
+    }
+    -- Final one or two blocks: the tail, 0x80, zeros, 64-bit bit length.
+    pilot mut tail = ByteBuffer::with_capacity(128)
+    pilot mut j = from + whole * 64
+    repeat while j < from + count {
+        tail.write_byte(data.byte_at(j))
+        j += 1
+    }
+    tail.write_byte(0x80)
+    repeat while (tail.length() % 64) != 56 { tail.write_byte(0) }
+    tail.write_int_be(count * 8)
+    pilot mut b = 0
+    repeat while b < tail.length() {
+        ki_sha1_block(h, w, tail, b)
+        b += 64
+    }
+    tail.release()
+    pilot mut k = 0
+    repeat while k < 5 {
+        out.write_byte((h[k] >> 24) & 0xFF)
+        out.write_byte((h[k] >> 16) & 0xFF)
+        out.write_byte((h[k] >> 8) & 0xFF)
+        out.write_byte(h[k] & 0xFF)
+        k += 1
+    }
+}
+
+task ki_sha1(data: ByteBuffer, out: ByteBuffer) -> void {
+    ki_sha1_range(data, 0, data.length(), out)
+}
+
+-- Lowercase hex of every byte in b.
+task ki_hex(b: ByteBuffer) -> word {
+    pilot digits = "0123456789abcdef"
+    pilot mut out = ""
+    pilot mut i = 0
+    repeat while i < b.length() {
+        pilot v = b.byte_at(i)
+        out = out + digits.substring(v >> 4, 1) + digits.substring(v & 15, 1)
+        i += 1
+    }
+    give back out
+}
+
+-- Hex SHA-1 of data.
+task ki_sha1_hex(data: ByteBuffer) -> word {
+    pilot mut out = ByteBuffer::with_capacity(20)
+    ki_sha1(data, out)
+    pilot hex = ki_hex(out)
+    out.release()
+    give back hex
+}
+
+-- Git's object ID for a payload of the given type ("blob", "tree", ...):
+-- SHA-1 over "<type> <size>\0" followed by the payload bytes.
+task ki_git_oid_sha1(kind: word, payload: ByteBuffer) -> word {
+    pilot mut framed = ByteBuffer::with_capacity(payload.length() + 32)
+    framed.write_word(kind + " " + word_from_int(payload.length()))
+    framed.write_byte(0)
+    pilot mut i = 0
+    repeat while i < payload.length() {
+        framed.write_byte(payload.byte_at(i))
+        i += 1
+    }
+    pilot hex = ki_sha1_hex(framed)
+    framed.release()
+    give back hex
+}

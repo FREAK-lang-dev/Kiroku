@@ -1,0 +1,21 @@
+use std::test::{test_assert, test_assert_int, test_assert_word}
+use self::kicore::{KI_EXIT_USAGE, KI_EXIT_INTEGRITY, ki_version_compare, ki_leading_int, ki_json_quote, ki_version_line}
+
+task main() {
+    -- Exit codes are a public contract (plan section 2).
+    test_assert_int("usage exit", 2, KI_EXIT_USAGE)
+    test_assert_int("integrity exit", 6, KI_EXIT_INTEGRITY)
+
+    test_assert_int("equal", 0, ki_version_compare("2.39.0", "2.39.0"))
+    test_assert_int("newer patch", 1, ki_version_compare("2.43.1", "2.43.0"))
+    test_assert_int("older minor", -1, ki_version_compare("2.9.0", "2.39.0"))
+    test_assert_int("short form", 0, ki_version_compare("2.39", "2.39.0"))
+    test_assert_int("windows suffix", 1, ki_version_compare("2.47.1.windows.2", "2.39.0"))
+    test_assert_int("leading digits", 47, ki_leading_int("47rc1"))
+    test_assert_int("no digits", 0, ki_leading_int("rc"))
+
+    test_assert_word("json plain", "\"abc\"", ki_json_quote("abc"))
+    test_assert_word("json escapes", "\"a\\\"b\\\\c\\n\"", ki_json_quote("a\"b\\c\n"))
+    test_assert_word("json control", "\"\\u0001\"", ki_json_quote("\x01"))
+    test_assert("version line names FREAK", ki_version_line().contains(" built with FREAK "))
+}

@@ -1,0 +1,40 @@
+-- ===================================================================
+-- kiroku::kisha256: SHA-256 Git object IDs and native record digests
+-- ===================================================================
+-- Git's SHA-256 object format names objects by SHA-256 over
+-- "<type> <size>\0<payload>", and the plan (RFC 0001 §4) digests native
+-- records with SHA-256 too. FREAK 0.16.1 ships a native SHA-256 in
+-- std::crypto, so this module only frames and formats; no hashing code of
+-- its own. kisha1's ki_hex does the hex rendering for both formats.
+
+use std::crypto::{crypto_sha256}
+use self::kisha1::{ki_hex}
+
+-- SHA-256 of data appended to out (32 bytes). False on a bad buffer.
+task ki_sha256(data: ByteBuffer, out: ByteBuffer) -> bool {
+    give back crypto_sha256(data, out)
+}
+
+-- Hex SHA-256 of data, or "" if the runtime refused the buffer.
+task ki_sha256_hex(data: ByteBuffer) -> word {
+    pilot mut out = ByteBuffer::with_capacity(32)
+    pilot mut hex = ""
+    if crypto_sha256(data, out) { hex = ki_hex(out) }
+    out.release()
+    give back hex
+}
+
+-- Git's SHA-256 object ID for a payload of the given type.
+task ki_git_oid_sha256(kind: word, payload: ByteBuffer) -> word {
+    pilot mut framed = ByteBuffer::with_capacity(payload.length() + 32)
+    framed.write_word(kind + " " + word_from_int(payload.length()))
+    framed.write_byte(0)
+    pilot mut i = 0
+    repeat while i < payload.length() {
+        framed.write_byte(payload.byte_at(i))
+        i += 1
+    }
+    pilot hex = ki_sha256_hex(framed)
+    framed.release()
+    give back hex
+}

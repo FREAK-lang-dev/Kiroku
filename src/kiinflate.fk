@@ -1,0 +1,386 @@
+-- ===================================================================
+-- kiroku::kiinflate: bounded DEFLATE (RFC 1951) and zlib (RFC 1950)
+-- ===================================================================
+-- Git stores every loose object and every packed entry as a zlib stream.
+-- FREAK 0.16.1 has no inflate in std (std::zip shells out to Python), so
+-- this is a small pure-FREAK decoder in the style of zlib's puff.c:
+-- stored, fixed-Huffman and dynamic-Huffman blocks, canonical codes
+-- decoded a bit at a time. Spike quality (KI-002): correct and bounded,
+-- not fast; a table-driven decoder is the KI-006 follow-up.
+--
+-- One call decodes a whole stream that sits in memory. It reports where
+-- the stream ended, which is what a packfile reader needs (entry sizes in
+-- a pack are the inflated sizes, not the compressed ones). It does not
+-- resume across input chunks.
+--
+-- State st (List<int>, from ki_inflate_state):
+--   st[0] next input byte   st[1] bit buffer   st[2] bits in buffer
+--   st[3] error (KI_Z_*)    st[4] input end (exclusive)
+
+fixed pilot KI_Z_OK = 0
+fixed pilot KI_Z_TRUNCATED = 1
+fixed pilot KI_Z_BAD_BLOCK = 2
+fixed pilot KI_Z_BAD_STORED = 3
+fixed pilot KI_Z_BAD_CODE = 4
+fixed pilot KI_Z_BAD_DISTANCE = 5
+fixed pilot KI_Z_TOO_BIG = 6
+fixed pilot KI_Z_BAD_HEADER = 7
+fixed pilot KI_Z_BAD_CHECKSUM = 8
+fixed pilot KI_Z_BAD_LENGTHS = 9
+
+-- RFC 1950 §2.2: Adler-32 modulus, the largest prime below 2^16.
+fixed pilot KI_ADLER_MOD = 65521
+
+task ki_inflate_state(from: int, end: int) -> List<int> {
+    give back [from, 0, 0, KI_Z_OK, end]
+}
+
+task ki_z_error_name(code: int) -> word {
+    when code {
+        0 -> { give back "ok" }
+        1 -> { give back "truncated input" }
+        2 -> { give back "bad block type" }
+        3 -> { give back "stored length mismatch" }
+        4 -> { give back "invalid Huffman code" }
+        5 -> { give back "distance before start of output" }
+        6 -> { give back "output limit exceeded" }
+        7 -> { give back "bad zlib header" }
+        8 -> { give back "Adler-32 mismatch" }
+        9 -> { give back "invalid code lengths" }
+        _ -> { give back "unknown error" }
+    }
+}
+
+-- `need` (0..16) bits, least significant first. Sets KI_Z_TRUNCATED and
+-- gives back 0 when the input runs out.
+task ki_bits(st: List<int>, src: ByteBuffer, need: int) -> int {
+    repeat while st[2] < need {
+        if st[0] >= st[4] {
+            st[3] = KI_Z_TRUNCATED
+            give back 0
+        }
+        st[1] = st[1] | (src.byte_at(st[0]) << st[2])
+        st[0] = st[0] + 1
+        st[2] = st[2] + 8
+    }
+    pilot value = st[1] & ((1 << need) - 1)
+    st[1] = st[1] >> need
+    st[2] = st[2] - need
+    give back value
+}
+
+-- Canonical Huffman table for lengths[from .. from + n): entries 1..15
+-- count codes per length, entries 16.. list symbols in code order.
+-- Entry 0 is -1 for an over-subscribed set of lengths, else the number of
+-- unused codes left over (0 for a complete code).
+task ki_huff_build(lengths: List<int>, from: int, n: int) -> List<int> {
+    pilot mut h: List<int> = []
+    repeat 16 + n times { h.push(0) }
+    pilot mut s = 0
+    repeat while s < n {
+        pilot len = lengths[from + s]
+        h[len] = h[len] + 1
+        s += 1
+    }
+    h[0] = 0
+    pilot mut left = 1
+    pilot mut len = 1
+    repeat while len < 16 {
+        left = (left << 1) - h[len]
+        if left < 0 {
+            h[0] = -1
+            give back h
+        }
+        len += 1
+    }
+    h[0] = left
+    pilot mut offs: List<int> = []
+    repeat 16 times { offs.push(0) }
+    len = 1
+    repeat while len < 15 {
+        offs[len + 1] = offs[len] + h[len]
+        len += 1
+    }
+    s = 0
+    repeat while s < n {
+        pilot l = lengths[from + s]
+        if l != 0 {
+            h[16 + offs[l]] = s
+            offs[l] = offs[l] + 1
+        }
+        s += 1
+    }
+    give back h
+}
+
+-- Whether a dynamic block's literal/length or distance table is usable.
+-- Like zlib (puff.c), a code must be complete, except that an incomplete
+-- one is allowed when every used symbol has length 1 (one single-bit code,
+-- or none at all for a block without distances).
+task ki_huff_usable(h: List<int>) -> bool {
+    if h[0] == 0 { give back true }
+    if h[0] < 0 { give back false }
+    pilot mut len = 2
+    repeat while len < 16 {
+        if h[len] != 0 { give back false }
+        len += 1
+    }
+    give back true
+}
+
+-- Next symbol under table h, or -1 with st[3] set.
+task ki_huff_decode(st: List<int>, src: ByteBuffer, h: List<int>) -> int {
+    pilot mut code = 0
+    pilot mut first = 0
+    pilot mut index = 0
+    pilot mut len = 1
+    repeat while len < 16 {
+        code = code | ki_bits(st, src, 1)
+        if st[3] != KI_Z_OK { give back -1 }
+        pilot count = h[len]
+        if code - count < first { give back h[16 + index + (code - first)] }
+        index += count
+        first = (first + count) << 1
+        code = code << 1
+        len += 1
+    }
+    st[3] = KI_Z_BAD_CODE
+    give back -1
+}
+
+task ki_len_base() -> List<int> {
+    give back [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+}
+task ki_len_extra() -> List<int> {
+    give back [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+}
+task ki_dist_base() -> List<int> {
+    give back [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+}
+task ki_dist_extra() -> List<int> {
+    give back [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+}
+
+-- Decode literal/length + distance symbols until end-of-block (256).
+-- start is where this stream's output began in out; limit bounds it.
+task ki_codes(st: List<int>, src: ByteBuffer, out: ByteBuffer, start: int, limit: int, lit: List<int>, dist: List<int>) -> void {
+    pilot lbase = ki_len_base()
+    pilot lext = ki_len_extra()
+    pilot dbase = ki_dist_base()
+    pilot dext = ki_dist_extra()
+    pilot mut o = out
+    repeat while true {
+        pilot sym = ki_huff_decode(st, src, lit)
+        if sym < 0 { give back }
+        if sym < 256 {
+            if o.length() - start >= limit {
+                st[3] = KI_Z_TOO_BIG
+                give back
+            }
+            o.write_byte(sym)
+        } else if sym == 256 {
+            give back
+        } else {
+            pilot li = sym - 257
+            if li >= 29 {
+                st[3] = KI_Z_BAD_CODE
+                give back
+            }
+            pilot length = lbase[li] + ki_bits(st, src, lext[li])
+            pilot ds = ki_huff_decode(st, src, dist)
+            if ds < 0 { give back }
+            if ds >= 30 {
+                st[3] = KI_Z_BAD_CODE
+                give back
+            }
+            pilot distance = dbase[ds] + ki_bits(st, src, dext[ds])
+            if st[3] != KI_Z_OK { give back }
+            if distance > o.length() - start {
+                st[3] = KI_Z_BAD_DISTANCE
+                give back
+            }
+            if o.length() - start + length > limit {
+                st[3] = KI_Z_TOO_BIG
+                give back
+            }
+            pilot mut i = 0
+            repeat while i < length {
+                o.write_byte(o.byte_at(o.length() - distance))
+                i += 1
+            }
+        }
+    }
+}
+
+task ki_stored(st: List<int>, src: ByteBuffer, out: ByteBuffer, start: int, limit: int) -> void {
+    -- Drop the rest of the current byte (at most 7 bits are ever buffered).
+    st[1] = 0
+    st[2] = 0
+    if st[0] + 4 > st[4] {
+        st[3] = KI_Z_TRUNCATED
+        give back
+    }
+    pilot p = st[0]
+    pilot len = src.byte_at(p) | (src.byte_at(p + 1) << 8)
+    pilot nlen = src.byte_at(p + 2) | (src.byte_at(p + 3) << 8)
+    if (len ^ 0xFFFF) != nlen {
+        st[3] = KI_Z_BAD_STORED
+        give back
+    }
+    if p + 4 + len > st[4] {
+        st[3] = KI_Z_TRUNCATED
+        give back
+    }
+    pilot mut o = out
+    if o.length() - start + len > limit {
+        st[3] = KI_Z_TOO_BIG
+        give back
+    }
+    pilot mut i = 0
+    repeat while i < len {
+        o.write_byte(src.byte_at(p + 4 + i))
+        i += 1
+    }
+    st[0] = p + 4 + len
+}
+
+task ki_fixed(st: List<int>, src: ByteBuffer, out: ByteBuffer, start: int, limit: int) -> void {
+    pilot mut lengths: List<int> = []
+    pilot mut s = 0
+    repeat while s < 288 {
+        if s < 144 { lengths.push(8) }
+        else if s < 256 { lengths.push(9) }
+        else if s < 280 { lengths.push(7) }
+        else { lengths.push(8) }
+        s += 1
+    }
+    repeat 30 times { lengths.push(5) }
+    ki_codes(st, src, out, start, limit, ki_huff_build(lengths, 0, 288), ki_huff_build(lengths, 288, 30))
+}
+
+task ki_dynamic(st: List<int>, src: ByteBuffer, out: ByteBuffer, start: int, limit: int) -> void {
+    pilot nlen = ki_bits(st, src, 5) + 257
+    pilot ndist = ki_bits(st, src, 5) + 1
+    pilot ncode = ki_bits(st, src, 4) + 4
+    if st[3] != KI_Z_OK { give back }
+    if nlen > 286 or ndist > 30 {
+        st[3] = KI_Z_BAD_LENGTHS
+        give back
+    }
+    pilot order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    pilot mut cl: List<int> = []
+    repeat 19 times { cl.push(0) }
+    pilot mut i = 0
+    repeat while i < ncode {
+        cl[order[i]] = ki_bits(st, src, 3)
+        i += 1
+    }
+    if st[3] != KI_Z_OK { give back }
+    pilot lencode = ki_huff_build(cl, 0, 19)
+    if lencode[0] != 0 {
+        st[3] = KI_Z_BAD_LENGTHS
+        give back
+    }
+    pilot mut lengths: List<int> = []
+    repeat while lengths.length() < nlen + ndist {
+        pilot sym = ki_huff_decode(st, src, lencode)
+        if sym < 0 { give back }
+        if sym < 16 {
+            lengths.push(sym)
+        } else {
+            pilot mut value = 0
+            pilot mut count = 0
+            if sym == 16 {
+                if lengths.length() == 0 {
+                    st[3] = KI_Z_BAD_LENGTHS
+                    give back
+                }
+                value = lengths[lengths.length() - 1]
+                count = 3 + ki_bits(st, src, 2)
+            } else if sym == 17 {
+                count = 3 + ki_bits(st, src, 3)
+            } else {
+                count = 11 + ki_bits(st, src, 7)
+            }
+            if st[3] != KI_Z_OK { give back }
+            if lengths.length() + count > nlen + ndist {
+                st[3] = KI_Z_BAD_LENGTHS
+                give back
+            }
+            repeat count times { lengths.push(value) }
+        }
+    }
+    if lengths[256] == 0 {
+        st[3] = KI_Z_BAD_LENGTHS
+        give back
+    }
+    pilot lit = ki_huff_build(lengths, 0, nlen)
+    pilot dist = ki_huff_build(lengths, nlen, ndist)
+    if not ki_huff_usable(lit) or not ki_huff_usable(dist) {
+        st[3] = KI_Z_BAD_LENGTHS
+        give back
+    }
+    ki_codes(st, src, out, start, limit, lit, dist)
+}
+
+-- Raw DEFLATE from src[st[0] .. st[4]) appended to out, at most `limit`
+-- bytes. On return st[0] is the first byte after the stream (the final
+-- partial byte counts as consumed) and st[3] the result.
+task ki_inflate_raw(st: List<int>, src: ByteBuffer, out: ByteBuffer, limit: int) -> void {
+    pilot start = out.length()
+    pilot mut last = 0
+    repeat while last == 0 and st[3] == KI_Z_OK {
+        last = ki_bits(st, src, 1)
+        pilot kind = ki_bits(st, src, 2)
+        if st[3] != KI_Z_OK { give back }
+        if kind == 0 { ki_stored(st, src, out, start, limit) }
+        else if kind == 1 { ki_fixed(st, src, out, start, limit) }
+        else if kind == 2 { ki_dynamic(st, src, out, start, limit) }
+        else { st[3] = KI_Z_BAD_BLOCK }
+    }
+    st[1] = 0
+    st[2] = 0
+}
+
+-- Adler-32 of b[from .. from + count).
+task ki_adler32(b: ByteBuffer, from: int, count: int) -> int {
+    pilot mut a = 1
+    pilot mut s = 0
+    pilot mut i = 0
+    repeat while i < count {
+        a = (a + b.byte_at(from + i)) % KI_ADLER_MOD
+        s = (s + a) % KI_ADLER_MOD
+        i += 1
+    }
+    give back (s << 16) | a
+}
+
+-- A zlib stream from src[st[0] .. st[4]): header, DEFLATE body, Adler-32
+-- trailer, appended to out (at most `limit` bytes). Gives back st[3].
+task ki_zlib_inflate(st: List<int>, src: ByteBuffer, out: ByteBuffer, limit: int) -> int {
+    if st[0] + 2 > st[4] {
+        st[3] = KI_Z_TRUNCATED
+        give back st[3]
+    }
+    pilot cmf = src.byte_at(st[0])
+    pilot flg = src.byte_at(st[0] + 1)
+    -- RFC 1950 §2.2: method 8 (deflate), window <= 32 KiB, no preset
+    -- dictionary, and the 16-bit header divisible by 31.
+    if (cmf & 15) != 8 or (cmf >> 4) > 7 or (flg & 32) != 0 or ((cmf << 8) | flg) % 31 != 0 {
+        st[3] = KI_Z_BAD_HEADER
+        give back st[3]
+    }
+    st[0] = st[0] + 2
+    pilot start = out.length()
+    ki_inflate_raw(st, src, out, limit)
+    if st[3] != KI_Z_OK { give back st[3] }
+    if st[0] + 4 > st[4] {
+        st[3] = KI_Z_TRUNCATED
+        give back st[3]
+    }
+    pilot p = st[0]
+    pilot want = (src.byte_at(p) << 24) | (src.byte_at(p + 1) << 16) | (src.byte_at(p + 2) << 8) | src.byte_at(p + 3)
+    st[0] = p + 4
+    if ki_adler32(out, start, out.length() - start) != want { st[3] = KI_Z_BAD_CHECKSUM }
+    give back st[3]
+}

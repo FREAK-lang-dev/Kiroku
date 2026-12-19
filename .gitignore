@@ -1,0 +1,16 @@
+# FREAK build outputs (freak build writes next to the entry).
+src/main
+src/*.o
+src/*.obj.*
+*.exe
+build/
+# Probe binaries and scratch.
+probes/*
+!probes/*.fk
+!probes/*.py
+!probes/*.sh
+!probes/README.md
+src/*.c
+# Hangar's per-machine state: the lock records this checkout's absolute path.
+.freak/
+hangar.lock

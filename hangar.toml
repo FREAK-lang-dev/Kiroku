@@ -1,0 +1,16 @@
+[project]
+name = "kiroku"
+version = "0.0.1"
+kind = "app"
+entry = "src/main.fk"
+description = "記録 Kiroku: a change-oriented version control system in FREAK with Git interoperability."
+
+[modules]
+kicore = "src/kicore.fk"
+kienv = "src/kienv.fk"
+
+[tests]
+kicore = "tests/kicore_test.fk"
+kienv = "tests/kienv_test.fk"
+
+[dependencies]

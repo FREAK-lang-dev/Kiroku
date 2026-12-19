@@ -1,0 +1,51 @@
+-- ki: the Kiroku command line (KI-001 skeleton).
+
+use self::kicore::{KI_EXIT_OK, KI_EXIT_USAGE, ki_version_line}
+use self::kienv::{ki_env_keys, ki_env_values, ki_env_text, ki_env_json}
+
+task ki_usage() -> word {
+    pilot mut out = "usage: ki <command> [options]\n\n"
+    out = out + "commands:\n"
+    out = out + "  version              print the Kiroku and FREAK versions\n"
+    out = out + "  doctor --env [--json] print the reproducible environment manifest\n"
+    out = out + "  help                 show this text\n"
+    give back out
+}
+
+task ki_has_flag(flag: word) -> bool {
+    pilot mut i = 2
+    repeat while i < process::args_count() {
+        if process::arg(i) == flag { give back true }
+        i += 1
+    }
+    give back false
+}
+
+task main() -> int {
+    if process::args_count() < 2 {
+        io::write_err(ki_usage())
+        give back KI_EXIT_USAGE
+    }
+    pilot command = process::arg(1)
+    if command == "version" or command == "--version" {
+        say ki_version_line()
+        give back KI_EXIT_OK
+    }
+    if command == "help" or command == "--help" or command == "-h" {
+        io::write(ki_usage())
+        give back KI_EXIT_OK
+    }
+    if command == "doctor" {
+        if not ki_has_flag("--env") {
+            io::write_err("ki doctor: only --env is implemented so far\n")
+            give back KI_EXIT_USAGE
+        }
+        pilot keys = ki_env_keys()
+        pilot values = ki_env_values()
+        if ki_has_flag("--json") { say ki_env_json(keys, values) }
+        else { io::write(ki_env_text(keys, values)) }
+        give back KI_EXIT_OK
+    }
+    io::write_err("ki: unknown command '" + command + "'\n" + ki_usage())
+    give back KI_EXIT_USAGE
+}

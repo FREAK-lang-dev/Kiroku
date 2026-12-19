@@ -1,0 +1,139 @@
+-- ===================================================================
+-- kiroku::kienv: the reproducible environment manifest (KI-001)
+-- ===================================================================
+-- `ki doctor --env` prints one fixed-order record per fact so two runs on
+-- the same machine and toolchain give identical bytes. Tools are probed
+-- with argv vectors, never a shell.
+
+use self::kicore::{KI_VERSION, KI_FREAK_PIN, KI_GIT_MINIMUM, KI_JSON_SCHEMA, ki_version_compare, ki_json_quote}
+
+-- How long a probe subprocess may run, and how much output we keep.
+-- Generous: version probes print one short line.
+fixed pilot KI_PROBE_TIMEOUT_MS = 10000
+fixed pilot KI_PROBE_OUTPUT_LIMIT = 65536
+
+-- The directory separator in PATH for this platform.
+task ki_path_list_separator() -> word {
+    if process::platform_is_windows() { give back ";" }
+    give back ":"
+}
+
+-- The first PATH entry holding an executable named `name`, or "".
+task ki_find_on_path(name: word) -> word {
+    pilot dirs = process::env("PATH").split(ki_path_list_separator())
+    pilot mut exe = name
+    if process::platform_is_windows() { exe = name + ".exe" }
+    pilot mut sep = "/"
+    if process::platform_is_windows() { sep = "\\" }
+    pilot mut i = 0
+    repeat while i < dirs.length() {
+        pilot dir = dirs[i]
+        if dir != "" {
+            pilot candidate = dir + sep + exe
+            if fs::exists(candidate) { give back candidate }
+        }
+        i += 1
+    }
+    give back ""
+}
+
+-- Drop ANSI CSI escape sequences (ESC [ ... final byte) from s.
+task ki_strip_ansi(s: word) -> word {
+    pilot mut out = ""
+    pilot mut i = 0
+    repeat while i < s.length() {
+        pilot c = s.byte_at(i)
+        if c == 27 and i + 1 < s.length() and s.byte_at(i + 1) == 91 {
+            i += 2
+            repeat while i < s.length() and (s.byte_at(i) < 64 or s.byte_at(i) > 126) { i += 1 }
+            i += 1
+        } else {
+            out = out + s.substring(i, 1)
+            i += 1
+        }
+    }
+    give back out
+}
+
+-- First line of `program arg` standard output, trimmed and without ANSI
+-- colour, or "" when the program is missing or fails.
+task ki_probe_line(program: word, arg: word) -> word {
+    pilot c = process::command_new(program)
+    process::command_arg(c, arg)
+    process::command_env(c, "FREAK_PLAIN", "1")
+    process::command_env(c, "NO_COLOR", "1")
+    process::command_run(c, KI_PROBE_TIMEOUT_MS, KI_PROBE_OUTPUT_LIMIT, KI_PROBE_OUTPUT_LIMIT)
+    pilot mut line = ""
+    if process::command_error(c) == "" and process::command_exit_code(c) == 0 {
+        pilot lines = ki_strip_ansi(process::command_stdout(c)).trim().split("\n")
+        if lines.length() > 0 { line = lines[0].trim() }
+    }
+    process::command_release(c)
+    give back line
+}
+
+-- "git version 2.43.0" -> "2.43.0"; "" when the line has no version.
+task ki_git_version_from_line(line: word) -> word {
+    pilot prefix = "git version "
+    if not line.starts_with(prefix) { give back "" }
+    pilot rest = line.substring(prefix.length(), line.length() - prefix.length())
+    pilot parts = rest.split(" ")
+    give back parts[0]
+}
+
+-- "freak 0.16.1 (Afterburner)" -> "0.16.1"; "" when not recognised.
+task ki_freak_version_from_line(line: word) -> word {
+    pilot parts = line.split(" ")
+    if parts.length() >= 2 and parts[0] == "freak" { give back parts[1] }
+    give back ""
+}
+
+-- Machine architecture: uname -m on POSIX, PROCESSOR_ARCHITECTURE on Windows.
+task ki_arch() -> word {
+    if process::platform_is_windows() { give back process::env("PROCESSOR_ARCHITECTURE").to_lower() }
+    give back ki_probe_line("uname", "-m")
+}
+
+-- The manifest as parallel key/value lists, in a fixed order.
+task ki_env_keys() -> List<word> {
+    give back ["kiroku.version", "kiroku.freak_pin", "kiroku.json_schema", "os", "arch", "freak.path", "freak.version", "freak.matches_pin", "git.path", "git.version", "git.minimum", "git.meets_minimum"]
+}
+
+task ki_yes_no(b: bool) -> word {
+    if b { give back "yes" }
+    give back "no"
+}
+
+task ki_env_values() -> List<word> {
+    pilot freak_path = ki_find_on_path("freak")
+    pilot mut freak_version = ""
+    if freak_path != "" { freak_version = ki_freak_version_from_line(ki_probe_line(freak_path, "--version")) }
+    pilot git_path = ki_find_on_path("git")
+    pilot mut git_version = ""
+    if git_path != "" { git_version = ki_git_version_from_line(ki_probe_line(git_path, "--version")) }
+    pilot git_ok = git_version != "" and ki_version_compare(git_version, KI_GIT_MINIMUM) >= 0
+    give back [KI_VERSION, KI_FREAK_PIN, word_from_int(KI_JSON_SCHEMA), process::platform_name(), ki_arch(), freak_path, freak_version, ki_yes_no(freak_version == KI_FREAK_PIN), git_path, git_version, KI_GIT_MINIMUM, ki_yes_no(git_ok)]
+}
+
+-- "key: value" lines, one per fact.
+task ki_env_text(keys: List<word>, values: List<word>) -> word {
+    pilot mut out = ""
+    pilot mut i = 0
+    repeat while i < keys.length() {
+        out = out + keys[i] + ": " + values[i] + "\n"
+        i += 1
+    }
+    give back out
+}
+
+-- The versioned JSON envelope (plan section 2) around the manifest.
+task ki_env_json(keys: List<word>, values: List<word>) -> word {
+    pilot mut fields = ""
+    pilot mut i = 0
+    repeat while i < keys.length() {
+        if i > 0 { fields = fields + "," }
+        fields = fields + ki_json_quote(keys[i]) + ":" + ki_json_quote(values[i])
+        i += 1
+    }
+    give back "{\"schema\":" + word_from_int(KI_JSON_SCHEMA) + ",\"command\":\"doctor --env\",\"mode\":\"none\",\"operation\":null,\"result\":{" + fields + "},\"warnings\":[],\"errors\":[]}"
+}

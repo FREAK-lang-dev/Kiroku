@@ -1,0 +1,90 @@
+-- ===================================================================
+-- kiroku::kicore: identity, pins and exit codes shared by every command
+-- ===================================================================
+-- No filesystem or process access here (plan section 3, module "core").
+
+-- Kiroku's own version. Must equal [project] version in hangar.toml;
+-- tools/check_pins.py fails CI when they drift.
+fixed pilot KI_VERSION = "0.0.1"
+
+-- The FREAK compiler release this build is pinned to. Must equal
+-- [freak] version in toolchain.toml (checked by tools/check_pins.py).
+fixed pilot KI_FREAK_PIN = "0.16.1"
+
+-- Oldest Git the differential harness compares against. Must equal
+-- [git] minimum in toolchain.toml (checked by tools/check_pins.py).
+fixed pilot KI_GIT_MINIMUM = "2.39.0"
+
+-- Version of the `--json` envelope (plan section 2, output contract).
+-- Bump it on any incompatible change to the envelope's fields.
+fixed pilot KI_JSON_SCHEMA = 1
+
+-- Native exit codes (plan section 2, output contract). Literal because
+-- scripts depend on them; they never change within a major version.
+fixed pilot KI_EXIT_OK = 0
+fixed pilot KI_EXIT_NEGATIVE = 1
+fixed pilot KI_EXIT_USAGE = 2
+fixed pilot KI_EXIT_CONFLICT = 3
+fixed pilot KI_EXIT_STALE = 4
+fixed pilot KI_EXIT_UNSUPPORTED = 5
+fixed pilot KI_EXIT_INTEGRITY = 6
+
+task ki_version_line() -> word {
+    give back "ki (Kiroku) " + KI_VERSION + " built with FREAK " + KI_FREAK_PIN
+}
+
+-- Compare two dotted versions ("2.43.0", "2.39"): -1, 0 or 1. Missing
+-- parts count as 0 and a non-digit ends a part ("2.39.0.windows.1").
+task ki_version_compare(a: word, b: word) -> int {
+    pilot pa = a.split(".")
+    pilot pb = b.split(".")
+    pilot mut i = 0
+    pilot mut n = pa.length()
+    if pb.length() > n { n = pb.length() }
+    repeat while i < n {
+        pilot mut x = 0
+        pilot mut y = 0
+        if i < pa.length() { x = ki_leading_int(pa[i]) }
+        if i < pb.length() { y = ki_leading_int(pb[i]) }
+        if x < y { give back -1 }
+        if x > y { give back 1 }
+        i += 1
+    }
+    give back 0
+}
+
+-- The decimal digits at the start of s as an int (0 when there are none).
+task ki_leading_int(s: word) -> int {
+    pilot mut value = 0
+    pilot mut i = 0
+    repeat while i < s.length() {
+        pilot c = s.byte_at(i)
+        if c < 48 or c > 57 { give back value }
+        value = value * 10 + (c - 48)
+        i += 1
+    }
+    give back value
+}
+
+-- JSON string literal for s: quotes, backslash and control bytes escaped.
+task ki_json_quote(s: word) -> word {
+    pilot mut out = "\""
+    pilot mut i = 0
+    repeat while i < s.length() {
+        pilot c = s.byte_at(i)
+        if c == 34 { out = out + "\\\"" }
+        else if c == 92 { out = out + "\\\\" }
+        else if c == 10 { out = out + "\\n" }
+        else if c == 13 { out = out + "\\r" }
+        else if c == 9 { out = out + "\\t" }
+        else if c < 32 { out = out + "\\u00" + ki_hex2(c) }
+        else { out = out + s.substring(i, 1) }
+        i += 1
+    }
+    give back out + "\""
+}
+
+task ki_hex2(v: int) -> word {
+    pilot digits = "0123456789abcdef"
+    give back digits.substring(v / 16, 1) + digits.substring(v % 16, 1)
+}

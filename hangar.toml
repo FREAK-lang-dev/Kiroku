@@ -10,11 +10,13 @@ kicore = "src/kicore.fk"
 kienv = "src/kienv.fk"
 kisha1 = "src/kisha1.fk"
 kiinflate = "src/kiinflate.fk"
+kisha256 = "src/kisha256.fk"
 
 [tests]
 kicore = "tests/kicore_test.fk"
 kienv = "tests/kienv_test.fk"
 kisha1 = "tests/kisha1_test.fk"
 kiinflate = "tests/kiinflate_test.fk"
+kisha256 = "tests/kisha256_test.fk"
 
 [dependencies]

@@ -1,0 +1,47 @@
+-- Real Git loose objects (tests/fixtures/loose, made by
+-- tools/gen_loose_fixtures.py): inflate with kiinflate, check the
+-- "<type> <size>\0" header and recompute the SHA-1 OID with kisha1.
+-- A loose object's OID is the SHA-1 of its whole inflated content.
+use std::test::{test_assert, test_assert_int, test_assert_word}
+use self::kisha1::{ki_sha1_hex}
+use self::kiinflate::{ki_inflate_state, ki_zlib_inflate, ki_z_error_name}
+
+fixed pilot LOOSE_LIMIT = 1048576
+
+task check_loose(kind: word, oid: word, size: int) -> void {
+    pilot path = "tests/fixtures/loose/" + kind + "-" + oid
+    pilot ticket = fs::read_bytes_ticket(path)
+    test_assert(path + " readable", fs::result_ok(ticket))
+    if not fs::result_ok(ticket) {
+        fs::result_release(ticket)
+        give back
+    }
+    pilot src = fs::result_bytes(ticket)
+    pilot mut out = ByteBuffer::new()
+    pilot st = ki_inflate_state(0, src.length())
+    pilot code = ki_zlib_inflate(st, src, out, LOOSE_LIMIT)
+    test_assert_word(kind + " inflates", "ok", ki_z_error_name(code))
+    test_assert_int(kind + " consumed whole file", src.length(), st[0])
+    -- Header: type, one space, decimal size, NUL.
+    pilot header = kind + " " + word_from_int(size)
+    pilot mut i = 0
+    pilot mut same = out.length() > header.length()
+    repeat while same and i < header.length() {
+        if out.byte_at(i) != header.byte_at(i) { same = false }
+        i += 1
+    }
+    test_assert(kind + " header", same and out.byte_at(header.length()) == 0)
+    test_assert_int(kind + " payload size", size, out.length() - header.length() - 1)
+    test_assert_word(kind + " oid", oid, ki_sha1_hex(out))
+    out.release()
+    fs::result_release(ticket)
+}
+
+task main() {
+    -- Sizes from `git cat-file -s`. lexer.fk and the commit use a
+    -- dynamic-Huffman block, README.md and the tree a fixed one.
+    check_loose("blob", "7c1bbc44f25cad9eba63b2b13067ad13f3a8792d", 3820)
+    check_loose("blob", "8d8ab4ef3646f27bab97075d3015a6b425059ede", 22)
+    check_loose("tree", "61c5d2e0b05eed9167108f04bb8307aef509820b", 73)
+    check_loose("commit", "88075c51b0508d134276d17842a84a47836de66a", 200)
+}

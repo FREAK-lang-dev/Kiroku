@@ -18,5 +18,6 @@ kienv = "tests/kienv_test.fk"
 kisha1 = "tests/kisha1_test.fk"
 kiinflate = "tests/kiinflate_test.fk"
 kisha256 = "tests/kisha256_test.fk"
+kiloose = "tests/kiloose_test.fk"
 
 [dependencies]

@@ -21,7 +21,10 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 BACKENDS = {"llvm": [], "c": ["--c"]}
 ENV = dict(os.environ, FREAK_PLAIN="1", NO_COLOR="1")
-GIT_ENV = dict(ENV, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="probe", GIT_AUTHOR_EMAIL="probe@kiroku.invalid",
+# The scratch repository must not see the user's Git configuration (commit
+# signing, hooks, templates): no system or global file, no XDG one and no
+# GIT_CONFIG_COUNT/KEY/VALUE entries passed down from the caller.
+GIT_ENV = dict({k: v for k, v in ENV.items() if not k.startswith("GIT_CONFIG_")}, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, XDG_CONFIG_HOME=os.devnull, GIT_AUTHOR_NAME="probe", GIT_AUTHOR_EMAIL="probe@kiroku.invalid",
                GIT_COMMITTER_NAME="probe", GIT_COMMITTER_EMAIL="probe@kiroku.invalid")
 
 

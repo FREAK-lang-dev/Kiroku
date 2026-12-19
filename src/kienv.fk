@@ -18,9 +18,28 @@ task ki_path_list_separator() -> word {
     give back ":"
 }
 
--- The first PATH entry holding an executable named `name`, or "".
+-- Whether `path` names a file this process may run. A symlink (stat does
+-- not follow links) is resolved to its target first, as exec would.
+task ki_is_runnable(path: word) -> bool {
+    pilot mut target = path
+    pilot real = fs::canonical_path(path)
+    if fs::result_ok(real) { target = fs::result_word(real) }
+    fs::result_release(real)
+    pilot info = fs::stat_checked(target)
+    pilot runnable = fs::result_ok(info) and fs::result_executable(info) == 1
+    fs::result_release(info)
+    give back runnable
+}
+
+-- The first PATH entry holding an executable named `name`, or "". Like a
+-- shell's lookup, a directory or a file without execute permission under
+-- that name is skipped, not taken.
 task ki_find_on_path(name: word) -> word {
-    pilot dirs = process::env("PATH").split(ki_path_list_separator())
+    give back ki_find_in_dirs(process::env("PATH").split(ki_path_list_separator()), name)
+}
+
+-- The first of `dirs` holding an executable named `name`, or "".
+task ki_find_in_dirs(dirs: List<word>, name: word) -> word {
     pilot mut exe = name
     if process::platform_is_windows() { exe = name + ".exe" }
     pilot mut sep = "/"
@@ -30,7 +49,7 @@ task ki_find_on_path(name: word) -> word {
         pilot dir = dirs[i]
         if dir != "" {
             pilot candidate = dir + sep + exe
-            if fs::exists(candidate) { give back candidate }
+            if ki_is_runnable(candidate) { give back candidate }
         }
         i += 1
     }

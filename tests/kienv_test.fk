@@ -1,5 +1,5 @@
 use std::test::{test_assert, test_assert_int, test_assert_word}
-use self::kienv::{ki_strip_ansi, ki_git_version_from_line, ki_freak_version_from_line, ki_env_keys, ki_env_text, ki_env_json}
+use self::kienv::{ki_find_in_dirs, ki_strip_ansi, ki_git_version_from_line, ki_freak_version_from_line, ki_env_keys, ki_env_text, ki_env_json}
 
 task main() {
     test_assert_word("strip ansi", "freak 0.16.1 (Afterburner)", ki_strip_ansi("\x1b[38;2;255;100;200mfreak\x1b[0m \x1b[1;37m0.16.1\x1b[0m \x1b[2m(Afterburner)\x1b[0m"))
@@ -17,4 +17,20 @@ task main() {
     pilot json = ki_env_json(two, values)
     test_assert("json schema", json.starts_with("{\"schema\":1,"))
     test_assert("json fields", json.contains("\"result\":{\"k1\":\"a\",\"k2\":\"b\"}"))
+
+    -- PATH lookup skips a directory and a non-executable file that share
+    -- the tool's name, like a shell would (POSIX only: Windows has no x bit).
+    if not process::platform_is_windows() {
+        pilot base = "build/kienv_path_test"
+        fs::result_release(fs::mkdir_checked("build"))
+        fs::result_release(fs::mkdir_checked(base))
+        fs::result_release(fs::mkdir_checked(base + "/a"))
+        fs::result_release(fs::mkdir_checked(base + "/a/sh"))
+        fs::result_release(fs::mkdir_checked(base + "/b"))
+        pilot mut text = ByteBuffer::new()
+        text.write_word("#!/bin/sh\n")
+        fs::result_release(fs::write_bytes_checked(base + "/b/sh", text))
+        test_assert_word("skips a directory and a non-executable file", "/bin/sh", ki_find_in_dirs([base + "/a", base + "/b", "/bin"], "sh"))
+        test_assert_word("missing everywhere", "", ki_find_in_dirs([base + "/a", base + "/b"], "sh"))
+    }
 }

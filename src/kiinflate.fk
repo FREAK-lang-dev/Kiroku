@@ -71,7 +71,8 @@ task ki_bits(st: List<int>, src: ByteBuffer, need: int) -> int {
 
 -- Canonical Huffman table for lengths[from .. from + n): entries 1..15
 -- count codes per length, entries 16.. list symbols in code order.
--- Entry 0 is -1 for an over-subscribed set of lengths, else 0.
+-- Entry 0 is -1 for an over-subscribed set of lengths, else the number of
+-- unused codes left over (0 for a complete code).
 task ki_huff_build(lengths: List<int>, from: int, n: int) -> List<int> {
     pilot mut h: List<int> = []
     repeat 16 + n times { h.push(0) }
@@ -92,6 +93,7 @@ task ki_huff_build(lengths: List<int>, from: int, n: int) -> List<int> {
         }
         len += 1
     }
+    h[0] = left
     pilot mut offs: List<int> = []
     repeat 16 times { offs.push(0) }
     len = 1
@@ -109,6 +111,21 @@ task ki_huff_build(lengths: List<int>, from: int, n: int) -> List<int> {
         s += 1
     }
     give back h
+}
+
+-- Whether a dynamic block's literal/length or distance table is usable.
+-- Like zlib (puff.c), a code must be complete, except that an incomplete
+-- one is allowed when every used symbol has length 1 (one single-bit code,
+-- or none at all for a block without distances).
+task ki_huff_usable(h: List<int>) -> bool {
+    if h[0] == 0 { give back true }
+    if h[0] < 0 { give back false }
+    pilot mut len = 2
+    repeat while len < 16 {
+        if h[len] != 0 { give back false }
+        len += 1
+    }
+    give back true
 }
 
 -- Next symbol under table h, or -1 with st[3] set.
@@ -299,7 +316,7 @@ task ki_dynamic(st: List<int>, src: ByteBuffer, out: ByteBuffer, start: int, lim
     }
     pilot lit = ki_huff_build(lengths, 0, nlen)
     pilot dist = ki_huff_build(lengths, nlen, ndist)
-    if lit[0] != 0 or dist[0] != 0 {
+    if not ki_huff_usable(lit) or not ki_huff_usable(dist) {
         st[3] = KI_Z_BAD_LENGTHS
         give back
     }

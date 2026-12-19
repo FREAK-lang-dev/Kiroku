@@ -51,6 +51,9 @@ task main() {
     expect_inflate("bad header", "78dbcb48cdc9c957c840905c0040b50687", 1048576, 7, 0, "")
     expect_inflate("truncated", "78dacb48cdc9c957c84090", 1048576, 1, 0, "")
     expect_inflate("reserved block", "78da0748cdc9c957c840905c0040b50687", 1048576, 2, 0, "")
+    -- A literal/length code may be incomplete only with one 1-bit code (zlib).
+    expect_inflate("lone 1-bit end of block", "780105c0810800000000207feb0300000001", 1048576, 0, 0, "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    expect_inflate("incomplete literal code", "78010580810800000080fcad0f00000001", 1048576, 9, 0, "")
     expect_inflate("output limit", "78daedc13101000000c2a0aceb5fc2129e4001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006f03470aa17a", 69999, 6, 0, "")
 
     -- RFC 1950 Adler-32 of "Wikipedia" is 0x11E60398.

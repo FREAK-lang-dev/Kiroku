@@ -1,0 +1,22 @@
+# Pinned KI-002 verdicts for FREAK 0.16.1 on Linux (see docs/capability-spike.md).
+# "no" rows are known gaps. When a toolchain bump flips a row, update this
+# file and the spike doc together.
+path.utf8 yes
+path.list_non_utf8_dir no
+path.open_non_utf8 no
+write.durable_atomic_bytes yes
+rename.replace yes
+rename.no_replace_refuses yes
+rename.no_replace_publishes yes
+lock.exclusive_create yes
+lock.commit_by_rename yes
+write.new_file_mode_0644 no
+write.set_mode_0755 yes
+read.beyond_64mib no
+stat.size_mode_mtime yes
+stat.symlink_kind yes
+process.argv_stdout_bytes yes
+process.no_shell yes
+process.exit_code yes
+process.stdin_pipe yes
+process.bare_name_path_search yes

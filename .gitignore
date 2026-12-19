@@ -10,6 +10,7 @@ probes/*
 !probes/*.py
 !probes/*.sh
 !probes/README.md
+!probes/expected.txt
 src/*.c
 # Hangar's per-machine state: the lock records this checkout's absolute path.
 .freak/

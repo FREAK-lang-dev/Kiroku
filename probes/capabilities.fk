@@ -1,0 +1,234 @@
+-- KI-002 capability probe for FREAK 0.16.1.
+--
+-- Run by probes/run_probes.py, which prepares a scratch directory and
+-- passes it as argv[1]:
+--   <dir>/odd/bad-<0xFF>.txt   a file whose name is not UTF-8
+--   <dir>/odd/fine.txt         a UTF-8 neighbour
+--   <dir>/link -> target       a symlink
+--   <dir>/repo                 a Git repository with one commit
+--   argv[2]                    the absolute path of git
+--
+-- Prints one line per check: "<name> <yes|no> <detail>". The runner
+-- compares the yes/no column with the verdicts pinned in
+-- probes/expected.txt, so a toolchain bump that closes (or opens) a gap
+-- shows up as a diff instead of going unnoticed.
+
+task report(name: word, passed: bool, detail: word) -> void {
+    pilot mut verdict = "no"
+    if passed { verdict = "yes" }
+    say name + " " + verdict + " " + detail
+}
+
+task ticket_detail(t: int) -> word {
+    if fs::result_ok(t) { give back "ok" }
+    give back fs::result_error(t)
+}
+
+task read_back(path: word) -> word {
+    pilot t = fs::read_ticket(path)
+    pilot mut text = ""
+    if fs::result_ok(t) { text = fs::result_word(t) }
+    fs::result_release(t)
+    give back text
+}
+
+-- Paths: UTF-8 names work end to end; non-UTF-8 names are refused.
+task probe_paths(dir: word) -> void {
+    pilot name = dir + "/記録-ü.txt"
+    pilot w = fs::write_checked(name, "kiroku\n")
+    pilot listing = fs::list_dir_checked(dir)
+    pilot mut seen = false
+    if fs::result_ok(listing) {
+        pilot mut i = 0
+        repeat while i < fs::result_count(listing) {
+            if fs::result_entry(listing, i) == "記録-ü.txt" { seen = true }
+            i += 1
+        }
+    }
+    report("path.utf8", fs::result_ok(w) and read_back(name) == "kiroku\n" and seen, ticket_detail(w))
+    fs::result_release(w)
+    fs::result_release(listing)
+
+    pilot odd = fs::list_dir_checked(dir + "/odd")
+    report("path.list_non_utf8_dir", fs::result_ok(odd), ticket_detail(odd))
+    fs::result_release(odd)
+
+    -- Can a word even carry the byte 0xFF to name such a file?
+    pilot mut raw = ByteBuffer::new()
+    raw.write_word(dir + "/odd/bad-")
+    raw.write_byte(255)
+    raw.write_word(".txt")
+    pilot bad = raw.to_word()
+    pilot r = fs::read_bytes_ticket(bad)
+    report("path.open_non_utf8", fs::result_ok(r), "word_bytes=" + word_from_int(bad.length()) + " " + ticket_detail(r))
+    fs::result_release(r)
+}
+
+-- Durable atomic replace: temp sibling + fsync + rename + parent fsync.
+task probe_durable(dir: word) -> void {
+    pilot path = dir + "/durable.bin"
+    pilot mut b = ByteBuffer::new()
+    pilot mut i = 0
+    repeat while i < 256 {
+        b.write_byte(i)
+        i += 1
+    }
+    pilot first = fs::write_bytes_checked(path, b)
+    pilot second = fs::write_bytes_checked(path, b)
+    pilot back = fs::read_bytes_ticket(path)
+    pilot mut same = fs::result_ok(back)
+    if same {
+        pilot bytes_back = fs::result_bytes(back)
+        same = bytes_back.length() == 256 and bytes_back.byte_at(0) == 0 and bytes_back.byte_at(255) == 255
+    }
+    pilot listing = fs::list_dir_checked(dir)
+    pilot mut leftovers = 0
+    if fs::result_ok(listing) {
+        pilot mut k = 0
+        repeat while k < fs::result_count(listing) {
+            if fs::result_entry(listing, k).contains(".freak-tmp-") { leftovers += 1 }
+            k += 1
+        }
+    }
+    report("write.durable_atomic_bytes", fs::result_ok(first) and fs::result_ok(second) and same and leftovers == 0, ticket_detail(second))
+    fs::result_release(first)
+    fs::result_release(second)
+    fs::result_release(back)
+    fs::result_release(listing)
+}
+
+-- Renames: replace-in-place and no-replace publication.
+task probe_rename(dir: word) -> void {
+    pilot a = dir + "/rename-a"
+    pilot b = dir + "/rename-b"
+    fs::result_release(fs::write_checked(a, "new"))
+    fs::result_release(fs::write_checked(b, "old"))
+    pilot over = fs::rename_checked(a, b)
+    report("rename.replace", fs::result_ok(over) and read_back(b) == "new" and not fs::exists(a), ticket_detail(over))
+    fs::result_release(over)
+
+    fs::result_release(fs::write_checked(a, "second"))
+    pilot refused = fs::rename_new_checked(a, b)
+    report("rename.no_replace_refuses", not fs::result_ok(refused) and read_back(b) == "new" and read_back(a) == "second", ticket_detail(refused))
+    fs::result_release(refused)
+    pilot c = dir + "/rename-c"
+    pilot fresh = fs::rename_new_checked(a, c)
+    report("rename.no_replace_publishes", fs::result_ok(fresh) and read_back(c) == "second", ticket_detail(fresh))
+    fs::result_release(fresh)
+}
+
+-- Git's lockfile protocol: O_EXCL "<file>.lock", write, rename over <file>.
+task probe_lock(dir: word) -> void {
+    pilot target = dir + "/HEAD"
+    pilot lock = target + ".lock"
+    fs::result_release(fs::write_checked(target, "ref: refs/heads/main\n"))
+    pilot first = fs::exclusive_create(lock, "0000000000000000000000000000000000000000\n")
+    pilot second = fs::exclusive_create(lock, "contender\n")
+    report("lock.exclusive_create", fs::result_ok(first) and not fs::result_ok(second), ticket_detail(second))
+    fs::result_release(first)
+    fs::result_release(second)
+    pilot commit = fs::rename_checked(lock, target)
+    report("lock.commit_by_rename", fs::result_ok(commit) and not fs::exists(lock) and read_back(target).starts_with("0000"), ticket_detail(commit))
+    fs::result_release(commit)
+}
+
+-- Checkout modes: new files are private (0600); Git wants 0644/0755.
+task probe_modes(dir: word) -> void {
+    pilot fresh = fs::stat_checked(dir + "/durable.bin")
+    report("write.new_file_mode_0644", fs::result_ok(fresh) and fs::result_mode(fresh) == 420, "mode=" + word_from_int(fs::result_mode(fresh)))
+    fs::result_release(fresh)
+    pilot root = fs::open_dir_ticket(dir)
+    pilot set = fs::set_mode_relative_checked(root, "durable.bin", 493)
+    pilot after = fs::stat_checked(dir + "/durable.bin")
+    report("write.set_mode_0755", fs::result_ok(set) and fs::result_mode(after) == 493 and fs::result_executable(after) == 1, ticket_detail(set))
+    fs::result_release(set)
+    fs::result_release(after)
+    fs::result_release(root)
+}
+
+-- Packfiles can be gigabytes; whole-file reads stop at 64 MiB.
+task probe_read_limit(dir: word) -> void {
+    pilot r = fs::read_bytes_limit_ticket(dir + "/durable.bin", 67108865)
+    report("read.beyond_64mib", fs::result_ok(r), ticket_detail(r))
+    fs::result_release(r)
+}
+
+-- Metadata a status scanner needs.
+task probe_stat(dir: word) -> void {
+    pilot s = fs::stat_checked(dir + "/durable.bin")
+    report("stat.size_mode_mtime", fs::result_ok(s) and fs::result_size(s) == 256 and fs::result_modified_ms(s) > 0 and fs::result_mode(s) > 0, "mtime_ms=" + word_from_int(fs::result_modified_ms(s)) + " mode=" + word_from_int(fs::result_mode(s)))
+    fs::result_release(s)
+    pilot l = fs::stat_checked(dir + "/link")
+    report("stat.symlink_kind", fs::result_ok(l) and fs::result_kind(l) == 3, "kind=" + word_from_int(fs::result_kind(l)))
+    fs::result_release(l)
+}
+
+-- Subprocess: explicit argv, no shell, byte-exact stdout, exit codes, stdin.
+task probe_process(dir: word, git: word) -> void {
+    pilot c = process::command_new(git)
+    process::command_arg(c, "-C")
+    process::command_arg(c, dir + "/repo")
+    process::command_arg(c, "cat-file")
+    process::command_arg(c, "commit")
+    process::command_arg(c, "HEAD")
+    process::command_run(c, 10000, 1048576, 65536)
+    pilot out = process::command_stdout_bytes(c)
+    report("process.argv_stdout_bytes", process::command_error(c) == "" and process::command_exit_code(c) == 0 and out.length() > 40, "bytes=" + word_from_int(out.length()))
+    process::command_release(c)
+
+    -- Shell metacharacters stay literal: argv is passed to execve.
+    pilot q = process::command_new(git)
+    process::command_arg(q, "rev-parse")
+    process::command_arg(q, "--sq-quote")
+    process::command_arg(q, "a b")
+    process::command_arg(q, "$HOME;x")
+    process::command_run(q, 10000, 65536, 65536)
+    pilot quoted = process::command_stdout(q).trim()
+    report("process.no_shell", quoted == "'a b' '$HOME;x'", quoted)
+    process::command_release(q)
+
+    pilot e = process::command_new(git)
+    process::command_arg(e, "-C")
+    process::command_arg(e, dir + "/repo")
+    process::command_arg(e, "cat-file")
+    process::command_arg(e, "-e")
+    process::command_arg(e, "0000000000000000000000000000000000000001")
+    process::command_run(e, 10000, 65536, 65536)
+    report("process.exit_code", process::command_error(e) == "" and process::command_exit_code(e) != 0, "exit=" + word_from_int(process::command_exit_code(e)))
+    process::command_release(e)
+
+    pilot h = process::command_new(git)
+    process::command_arg(h, "hash-object")
+    process::command_arg(h, "--stdin")
+    process::command_stdin_pipe(h)
+    process::command_spawn(h, 10000, 65536, 65536)
+    process::command_write(h, "hello\n")
+    process::command_close_stdin(h)
+    process::command_wait(h)
+    pilot oid = process::command_stdout(h).trim()
+    report("process.stdin_pipe", oid == "ce013625030ba8dba906f756967f9e9ca394464a", oid)
+    process::command_release(h)
+
+    pilot bare = process::command_new("git")
+    process::command_arg(bare, "--version")
+    process::command_run(bare, 10000, 65536, 65536)
+    report("process.bare_name_path_search", process::command_error(bare) == "" and process::command_exit_code(bare) == 0, process::command_error(bare))
+    process::command_release(bare)
+}
+
+task main() -> int {
+    if process::args_count() < 3 {
+        io::write_err("usage: capabilities <scratch-dir> <git-path>\n")
+        give back 2
+    }
+    pilot dir = process::arg(1)
+    probe_paths(dir)
+    probe_durable(dir)
+    probe_rename(dir)
+    probe_lock(dir)
+    probe_modes(dir)
+    probe_read_limit(dir)
+    probe_stat(dir)
+    probe_process(dir, process::arg(2))
+    give back 0
+}

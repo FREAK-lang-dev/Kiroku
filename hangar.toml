@@ -8,9 +8,11 @@ description = "記録 Kiroku: a change-oriented version control system in FREAK 
 [modules]
 kicore = "src/kicore.fk"
 kienv = "src/kienv.fk"
+kisha1 = "src/kisha1.fk"
 
 [tests]
 kicore = "tests/kicore_test.fk"
 kienv = "tests/kienv_test.fk"
+kisha1 = "tests/kisha1_test.fk"
 
 [dependencies]

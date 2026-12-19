@@ -1,0 +1,24 @@
+use std::test::{test_assert_word}
+use self::kisha1::{ki_sha1_hex, ki_git_oid_sha1}
+
+task bytes_of(text: word) -> ByteBuffer {
+    pilot mut b = ByteBuffer::new()
+    b.write_word(text)
+    give back b
+}
+
+task main() {
+    -- FIPS 180-2 Appendix A vectors.
+    test_assert_word("empty", "da39a3ee5e6b4b0d3255bfef95601890afd80709", ki_sha1_hex(bytes_of("")))
+    test_assert_word("abc", "a9993e364706816aba3e25717850c26c9cd0d89d", ki_sha1_hex(bytes_of("abc")))
+    test_assert_word("448-bit", "84983e441c3bd26ebaae4aa1f95129e5e54670f1", ki_sha1_hex(bytes_of("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))
+    test_assert_word("fox", "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12", ki_sha1_hex(bytes_of("The quick brown fox jumps over the lazy dog")))
+    -- 55, 56 and 64 bytes hit the one-block / two-block padding edges.
+    test_assert_word("55 a", "c1c8bbdc22796e28c0e15163d20899b65621d65a", ki_sha1_hex(bytes_of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+    test_assert_word("56 a", "c2db330f6083854c99d4b5bfb6e8f29f201be699", ki_sha1_hex(bytes_of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+    test_assert_word("64 a", "0098ba824b5c16427bd7a1122a5a442a25ec644d", ki_sha1_hex(bytes_of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+    -- Git object IDs (git hash-object --stdin).
+    test_assert_word("empty blob", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", ki_git_oid_sha1("blob", bytes_of("")))
+    test_assert_word("hello blob", "ce013625030ba8dba906f756967f9e9ca394464a", ki_git_oid_sha1("blob", bytes_of("hello\n")))
+    test_assert_word("empty tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", ki_git_oid_sha1("tree", bytes_of("")))
+}

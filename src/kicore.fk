@@ -88,3 +88,18 @@ task ki_hex2(v: int) -> word {
     pilot digits = "0123456789abcdef"
     give back digits.substring(v / 16, 1) + digits.substring(v % 16, 1)
 }
+
+-- The versioned `--json` envelope (plan section 2) around string fields.
+-- mode is "none", "git" or "native". A failure adds one typed error.
+task ki_json_envelope(command: word, mode: word, keys: List<word>, values: List<word>, error_code: word, error_text: word) -> word {
+    pilot mut fields = ""
+    pilot mut i = 0
+    repeat while i < keys.length() {
+        if i > 0 { fields = fields + "," }
+        fields = fields + ki_json_quote(keys[i]) + ":" + ki_json_quote(values[i])
+        i += 1
+    }
+    pilot mut errors = ""
+    if error_code != "" { errors = "{\"code\":" + ki_json_quote(error_code) + ",\"message\":" + ki_json_quote(error_text) + "}" }
+    give back "{\"schema\":" + word_from_int(KI_JSON_SCHEMA) + ",\"command\":" + ki_json_quote(command) + ",\"mode\":" + ki_json_quote(mode) + ",\"operation\":null,\"result\":{" + fields + "},\"warnings\":[],\"errors\":[" + errors + "]}"
+}

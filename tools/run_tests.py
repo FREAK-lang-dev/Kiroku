@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Kiroku test runner (KI-001).
 
-Runs the pin check, then for each backend: the `freak test` suites, a
+Runs the pin check and the differential harness self-test (KI-003), then
+for each backend: the `freak test` suites, a
 build of `ki`, CLI contract checks against that binary, and the KI-002
 capability probe (probes/run_probes.py) against its pinned verdicts.
 
@@ -76,6 +77,8 @@ def main() -> int:
     checks = Checks()
     pins = run([sys.executable, "tools/check_pins.py"])
     checks.expect("pins agree", pins.returncode == 0, pins.stdout + pins.stderr)
+    harness = run([sys.executable, "harness/selftest.py"])
+    checks.expect("differential harness self-test", harness.returncode == 0, harness.stdout[-3000:] + harness.stderr[-1000:])
     for backend in args.backend or ["llvm", "c"]:
         flags = BACKENDS[backend]
         print(f"== {backend} backend")

@@ -3,7 +3,8 @@
 
 Runs the pin check and the differential harness self-test (KI-003), then
 for each backend: the `freak test` suites, a
-build of `ki`, CLI contract checks against that binary, and the KI-002
+build of `ki`, CLI contract checks and paired Git cases
+(harness/cases.py) against that binary, and the KI-002
 capability probe (probes/run_probes.py) against its pinned verdicts.
 
   python3 tools/run_tests.py              # LLVM and C backends
@@ -48,7 +49,7 @@ def cli_contract(checks: Checks, ki: str):
     out = run([ki, "version"])
     checks.expect("version exits 0", out.returncode == 0, out.stderr)
     checks.expect("version line", out.stdout.startswith("ki (Kiroku) ") and " built with FREAK " in out.stdout, out.stdout)
-    for args, label in (([], "no command"), (["frobnicate"], "unknown command"), (["doctor"], "doctor without --env")):
+    for args, label in (([], "no command"), (["frobnicate"], "unknown command"), (["doctor"], "doctor without a mode")):
         res = run([ki] + args)
         checks.expect(f"{label} exits 2 (usage)", res.returncode == 2, f"exit {res.returncode}")
         checks.expect(f"{label} keeps stdout empty", res.stdout == "", res.stdout)
@@ -91,6 +92,9 @@ def main() -> int:
         checks.expect("build ki", built.returncode == 0 and out.exists(), built.stdout[-2000:] + built.stderr[-2000:])
         if out.exists():
             cli_contract(checks, str(out))
+            paired = run([sys.executable, "harness/cases.py", str(out)])
+            checks.expect("ki matches git on the paired cases", paired.returncode == 0,
+                          paired.stdout[-3000:] + paired.stderr[-1000:])
         probes = run([sys.executable, "probes/run_probes.py", "--backend", backend])
         checks.expect("KI-002 probe verdicts", probes.returncode == 0, probes.stdout[-3000:] + probes.stderr[-1000:])
     if checks.failures:

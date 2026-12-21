@@ -11,6 +11,11 @@ kienv = "src/kienv.fk"
 kisha1 = "src/kisha1.fk"
 kiinflate = "src/kiinflate.fk"
 kisha256 = "src/kisha256.fk"
+kiconfig = "src/kiconfig.fk"
+kipath = "src/kipath.fk"
+kirepo = "src/kirepo.fk"
+kirevparse = "src/kirevparse.fk"
+kicompat = "src/kicompat.fk"
 
 [tests]
 kicore = "tests/kicore_test.fk"
@@ -19,5 +24,7 @@ kisha1 = "tests/kisha1_test.fk"
 kiinflate = "tests/kiinflate_test.fk"
 kisha256 = "tests/kisha256_test.fk"
 kiloose = "tests/kiloose_test.fk"
+kiconfig = "tests/kiconfig_test.fk"
+kipath = "tests/kipath_test.fk"
 
 [dependencies]

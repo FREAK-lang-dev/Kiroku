@@ -1,0 +1,397 @@
+-- ===================================================================
+-- kiroku::kirepo: repository discovery and format probe (KI-004)
+-- ===================================================================
+-- Finds the repository a directory belongs to and decides whether Kiroku
+-- can read it, before anything reads a ref or an object. The rules are
+-- Git's (setup.c, gitrepository-layout(5)): nearest boundary wins, .git
+-- may be a file, and GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR and
+-- GIT_CEILING_DIRECTORIES are respected. No subprocess, no writes.
+--
+-- Known differences, both because FREAK 0.16.1's stat has no device or
+-- owner: the search doesn't stop at a filesystem boundary, and
+-- safe.directory is not enforced (nothing a repository says is executed).
+
+use self::kiconfig::{KiEntry, ki_config_parse, ki_config_last, ki_config_bool, ki_config_int}
+use self::kipath::{KI_KIND_NONE, KI_KIND_FILE, KI_KIND_DIR, KI_KIND_LINK, ki_is_absolute, ki_join, ki_parent, ki_real, ki_kind, ki_kind_followed, ki_slurp, ki_read_line, ki_is_inside}
+
+fixed pilot KI_REPO_OK = 0
+-- No repository here.
+fixed pilot KI_REPO_NONE = 1
+-- Git refuses it too: broken gitfile, bad config, unknown extension.
+fixed pilot KI_REPO_REFUSED = 2
+-- Git may read it, Kiroku can't yet.
+fixed pilot KI_REPO_UNSUPPORTED = 3
+
+shape KiRepo {
+    status: int
+    -- One line (or more, as Git prints them) saying why status isn't OK.
+    message: word
+    -- "ordinary", "bare", "gitfile" or "linked".
+    layout: word
+    -- Canonical absolute paths. work_tree is "" when there is none.
+    git_dir: word
+    common_dir: word
+    work_tree: word
+    cwd: word
+    -- What `git rev-parse --git-dir` prints from cwd.
+    git_dir_shown: word
+    bare: bool
+    format: int
+    -- "sha1" or "sha256".
+    algo: word
+    -- "files", or the unsupported backend's name.
+    ref_storage: word
+    -- "name=value" lines, in config order.
+    extensions: word
+    shallow: bool
+    alternates: bool
+    -- The promisor remote of a partial clone, else "".
+    partial: word
+}
+
+task ki_repo_blank(cwd: word) -> KiRepo {
+    give back KiRepo {
+        status: KI_REPO_OK, message: "", layout: "ordinary", git_dir: "", common_dir: "", work_tree: "",
+        cwd: cwd, git_dir_shown: "", bare: false, format: 0, algo: "sha1", ref_storage: "files",
+        extensions: "", shallow: false, alternates: false, partial: ""
+    }
+}
+
+task ki_repo_fail(repo: KiRepo, status: int, message: word) -> KiRepo {
+    pilot mut r = repo
+    r.status = status
+    r.message = message
+    give back r
+}
+
+task ki_all_hex(s: word) -> bool {
+    pilot mut i = 0
+    repeat while i < s.length() {
+        pilot c = s.byte_at(i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)) { give back false }
+        i += 1
+    }
+    give back true
+}
+
+-- Whether <dir>/HEAD looks like one: a symbolic ref into refs/, a link
+-- into refs/ (the pre-2005 form), or an object ID.
+task ki_valid_head(dir: word) -> bool {
+    pilot path = ki_join(dir, "HEAD")
+    pilot kind = ki_kind(path)
+    if kind == KI_KIND_LINK { give back ki_is_inside(ki_real(path), ki_real(ki_join(dir, "refs"))) }
+    if kind != KI_KIND_FILE { give back false }
+    pilot mut data = ByteBuffer::new()
+    pilot mut valid = false
+    if ki_slurp(path, data) {
+        -- Only the start matters, and only it must be ASCII.
+        pilot mut start = ""
+        pilot mut i = 0
+        repeat while i < data.length() and i < 64 {
+            pilot b = data.byte_at(i)
+            if b < 128 and b > 0 { start = start + char_to_word(b) }
+            else { start = start + "?" }
+            i += 1
+        }
+        if start.starts_with("ref:") { valid = start.substring(4, start.length() - 4).trim().starts_with("refs/") }
+        else { valid = start.length() >= 40 and ki_all_hex(start.substring(0, 40)) }
+    }
+    data.release()
+    give back valid
+}
+
+-- The common directory of git directory `dir`: $GIT_COMMON_DIR, the path
+-- in its commondir file (linked worktrees), or `dir` itself.
+task ki_common_dir(dir: word) -> word {
+    pilot forced = process::env("GIT_COMMON_DIR")
+    if forced != "" { give back forced }
+    pilot found = [0]
+    pilot line = ki_read_line(ki_join(dir, "commondir"), found)
+    if found[0] != 1 { give back dir }
+    give back ki_join(dir, line)
+}
+
+-- Git's is_git_directory: a HEAD that looks right, plus objects and refs.
+task ki_is_git_dir(dir: word) -> bool {
+    if not ki_valid_head(dir) { give back false }
+    pilot common = ki_common_dir(dir)
+    if ki_kind_followed(ki_join(common, "refs")) != KI_KIND_DIR { give back false }
+    pilot objects = process::env("GIT_OBJECT_DIRECTORY")
+    if objects != "" { give back ki_kind_followed(objects) == KI_KIND_DIR }
+    give back ki_kind_followed(ki_join(common, "objects")) == KI_KIND_DIR
+}
+
+-- The git directory a .git file names, or "" with why[0] = the reason.
+task ki_follow_gitfile(path: word, why: List<word>) -> word {
+    pilot found = [0]
+    pilot line = ki_read_line(path, found)
+    pilot prefix = "gitdir: "
+    if found[0] == 0 {
+        why[0] = "error reading " + path
+        give back ""
+    }
+    if found[0] == 2 {
+        why[0] = "gitfile names a path that is not UTF-8: " + path
+        give back ""
+    }
+    if not line.starts_with(prefix) {
+        why[0] = "invalid gitfile format: " + path
+        give back ""
+    }
+    pilot target = line.substring(prefix.length(), line.length() - prefix.length())
+    if target == "" {
+        why[0] = "no path in gitfile: " + path
+        give back ""
+    }
+    pilot dir = ki_join(ki_parent(path), target)
+    if not ki_is_git_dir(dir) {
+        why[0] = "not a git repository: " + dir
+        give back ""
+    }
+    give back ki_real(dir)
+}
+
+-- The longest ceiling strictly above cwd, as a length; -1 for none.
+-- Entries after an empty one are compared as written, not resolved.
+task ki_ceiling(cwd: word) -> int {
+    pilot raw = process::env("GIT_CEILING_DIRECTORIES")
+    if raw == "" { give back -1 }
+    pilot mut separator = ":"
+    if process::platform_is_windows() { separator = ";" }
+    pilot dirs = raw.split(separator)
+    pilot mut resolve = true
+    pilot mut best = -1
+    pilot mut i = 0
+    repeat while i < dirs.length() {
+        pilot mut dir = dirs[i]
+        i += 1
+        if dir == "" {
+            resolve = false
+            continue
+        }
+        if not ki_is_absolute(dir) { continue }
+        if resolve { dir = ki_real(dir) }
+        if dir != "" and dir != cwd and ki_is_inside(cwd, dir) and dir.length() > best { best = dir.length() }
+    }
+    give back best
+}
+
+-- Reads one config file into entries. False (with why[0]) on a syntax
+-- error; a missing file is simply empty.
+task ki_load_config(path: word, entries: List<KiEntry>, why: List<word>) -> bool {
+    pilot mut data = ByteBuffer::new()
+    pilot mut fine = true
+    if ki_slurp(path, data) {
+        pilot bad = [0]
+        pilot mut all = entries
+        pilot parsed = ki_config_parse(data, bad)
+        pilot mut i = 0
+        repeat while i < parsed.length() {
+            all.push(parsed[i])
+            i += 1
+        }
+        if bad[0] != 0 {
+            why[0] = "bad config line " + word_from_int(bad[0]) + " in file " + path
+            fine = false
+        }
+    } else if ki_kind(path) != KI_KIND_NONE {
+        why[0] = "unable to access '" + path + "'"
+        fine = false
+    }
+    data.release()
+    give back fine
+}
+
+-- One "\n\t<name>" per name, after Git's singular or plural heading.
+task ki_name_list(one: word, many: word, names: List<word>) -> word {
+    pilot mut out = one
+    if names.length() > 1 { out = many }
+    pilot mut i = 0
+    repeat while i < names.length() {
+        out = out + "\n\t" + names[i]
+        i += 1
+    }
+    give back out
+}
+
+-- Repository format and extensions (gitrepository-layout(5)). Fills the
+-- format fields, or fails the repo.
+task ki_probe_format(repo: KiRepo, entries: List<KiEntry>) -> KiRepo {
+    pilot mut r = repo
+    pilot at = ki_config_last(entries, "core.repositoryformatversion")
+    if at >= 0 {
+        r.format = ki_config_int(entries[at].value, -1)
+        if r.format < 0 {
+            give back ki_repo_fail(r, KI_REPO_REFUSED, "bad numeric config value '" + entries[at].value + "' for 'core.repositoryformatversion'")
+        }
+    }
+    -- Extensions Git honours in any version, and those that need version 1.
+    pilot any_version = ["noop", "preciousobjects", "partialclone", "worktreeconfig"]
+    pilot version_one = ["noop-v1", "objectformat", "compatobjectformat", "refstorage", "relativeworktrees"]
+    pilot mut unknown: List<word> = []
+    pilot mut misplaced: List<word> = []
+    pilot mut blocked: List<word> = []
+    pilot mut i = 0
+    repeat while i < entries.length() {
+        pilot key = entries[i].key
+        pilot value = entries[i].value
+        i += 1
+        if not key.starts_with("extensions.") { continue }
+        pilot name = key.substring(11, key.length() - 11)
+        if r.extensions != "" { r.extensions = r.extensions + "\n" }
+        r.extensions = r.extensions + name + "=" + value
+        if any_version.contains(name) {
+            if name == "partialclone" { r.partial = value }
+        } else if version_one.contains(name) {
+            if r.format == 0 { misplaced.push(name) }
+            else if name == "objectformat" {
+                if value != "sha1" and value != "sha256" {
+                    give back ki_repo_fail(r, KI_REPO_REFUSED, "invalid value for 'extensions.objectformat': '" + value + "'")
+                }
+                r.algo = value
+            } else if name == "refstorage" {
+                r.ref_storage = value
+                if value != "files" { blocked.push(name + "=" + value) }
+            } else if name == "compatobjectformat" { blocked.push(name + "=" + value) }
+        } else { unknown.push(name) }
+    }
+    if r.format > 1 {
+        give back ki_repo_fail(r, KI_REPO_REFUSED, "Expected git repo version <= 1, found " + word_from_int(r.format))
+    }
+    if r.format == 1 and unknown.length() > 0 {
+        give back ki_repo_fail(r, KI_REPO_REFUSED, ki_name_list("unknown repository extension found:", "unknown repository extensions found:", unknown))
+    }
+    if misplaced.length() > 0 {
+        give back ki_repo_fail(r, KI_REPO_REFUSED, ki_name_list("repo version is 0, but v1-only extension found:", "repo version is 0, but v1-only extensions found:", misplaced))
+    }
+    if blocked.length() > 0 {
+        give back ki_repo_fail(r, KI_REPO_UNSUPPORTED, ki_name_list("Kiroku can't read this repository extension yet:", "Kiroku can't read these repository extensions yet:", blocked))
+    }
+    give back r
+}
+
+-- Everything after a git directory was found. `found_at` is the directory
+-- holding .git, or "" when the git directory itself was found (bare, or
+-- cwd inside .git). `explicit` means $GIT_DIR named it.
+task ki_open_git_dir(repo: KiRepo, git_dir: word, found_at: word, explicit: bool) -> KiRepo {
+    pilot mut r = repo
+    pilot why = [""]
+    r.git_dir = ki_real(git_dir)
+    r.common_dir = ki_real(ki_common_dir(r.git_dir))
+    if r.git_dir == "" or r.common_dir == "" {
+        give back ki_repo_fail(r, KI_REPO_REFUSED, "not a git repository: '" + git_dir + "'")
+    }
+    pilot linked = r.common_dir != r.git_dir
+    if linked { r.layout = "linked" }
+
+    pilot mut config: List<KiEntry> = []
+    if not ki_load_config(ki_join(r.common_dir, "config"), config, why) { give back ki_repo_fail(r, KI_REPO_REFUSED, why[0]) }
+    r = ki_probe_format(r, config)
+    if r.status != KI_REPO_OK { give back r }
+
+    -- core.bare and core.worktree of the shared config describe the main
+    -- worktree. A linked one ignores them unless extensions.worktreeConfig
+    -- gives it a config.worktree of its own.
+    pilot mut own: List<KiEntry> = []
+    if not linked { own = config }
+    if ki_config_bool(config, "extensions.worktreeconfig") == 1 {
+        if not linked { own = config }
+        if not ki_load_config(ki_join(r.git_dir, "config.worktree"), own, why) { give back ki_repo_fail(r, KI_REPO_REFUSED, why[0]) }
+    }
+    pilot bare_setting = ki_config_bool(own, "core.bare")
+    if bare_setting == -2 { give back ki_repo_fail(r, KI_REPO_REFUSED, "bad boolean config value '" + own[ki_config_last(own, "core.bare")].value + "' for 'core.bare'") }
+
+    pilot forced_tree = process::env("GIT_WORK_TREE")
+    pilot tree_at = ki_config_last(own, "core.worktree")
+    if forced_tree != "" { r.work_tree = ki_real(forced_tree) }
+    else if tree_at >= 0 {
+        if bare_setting == 1 { give back ki_repo_fail(r, KI_REPO_UNSUPPORTED, "core.bare and core.worktree do not make sense") }
+        r.work_tree = ki_real(ki_join(r.git_dir, own[tree_at].value))
+    }
+    else if bare_setting != 1 {
+        if found_at != "" { r.work_tree = found_at }
+        else if explicit { r.work_tree = r.cwd }
+    }
+    if r.work_tree == "" and (forced_tree != "" or (tree_at >= 0 and bare_setting != 1)) {
+        give back ki_repo_fail(r, KI_REPO_REFUSED, "Invalid path '" + forced_tree + "': No such file or directory")
+    }
+    -- Whether the repository *is* bare goes by all of its configuration,
+    -- the part a linked worktree ignored above included.
+    pilot mut effective = ki_config_bool(own, "core.bare")
+    if effective == -1 { effective = ki_config_bool(config, "core.bare") }
+    r.bare = effective != 0 and r.work_tree == ""
+    if r.bare and not linked { r.layout = "bare" }
+    r.shallow = ki_kind_followed(ki_join(r.common_dir, "shallow")) == KI_KIND_FILE
+    r.alternates = ki_kind_followed(ki_join(r.common_dir, "objects/info/alternates")) == KI_KIND_FILE
+    give back r
+}
+
+-- The repository that directory `start` belongs to.
+task ki_discover(start: word) -> KiRepo {
+    pilot cwd = ki_real(start)
+    pilot mut r = ki_repo_blank(cwd)
+    pilot why = [""]
+    if cwd == "" { give back ki_repo_fail(r, KI_REPO_UNSUPPORTED, "the current directory can't be read or its path is not UTF-8") }
+
+    pilot forced = process::env("GIT_DIR")
+    if forced != "" {
+        pilot mut dir = ki_join(cwd, forced)
+        r.git_dir_shown = forced
+        if ki_kind_followed(dir) == KI_KIND_FILE {
+            dir = ki_follow_gitfile(dir, why)
+            if dir == "" { give back ki_repo_fail(r, KI_REPO_REFUSED, why[0]) }
+            r.layout = "gitfile"
+            r.git_dir_shown = dir
+        }
+        if not ki_is_git_dir(dir) { give back ki_repo_fail(r, KI_REPO_REFUSED, "not a git repository: '" + forced + "'") }
+        give back ki_open_git_dir(r, dir, "", true)
+    }
+
+    pilot ceiling = ki_ceiling(cwd)
+    pilot mut dir = cwd
+    repeat while true {
+        pilot dot_git = ki_join(dir, ".git")
+        pilot kind = ki_kind_followed(dot_git)
+        if kind == KI_KIND_FILE {
+            pilot target = ki_follow_gitfile(dot_git, why)
+            if target == "" { give back ki_repo_fail(r, KI_REPO_REFUSED, why[0]) }
+            r.layout = "gitfile"
+            r.git_dir_shown = target
+            give back ki_open_git_dir(r, target, dir, false)
+        }
+        if kind == KI_KIND_DIR and ki_is_git_dir(dot_git) {
+            r.git_dir_shown = dot_git
+            if dir == cwd { r.git_dir_shown = ".git" }
+            give back ki_open_git_dir(r, dot_git, dir, false)
+        }
+        if ki_is_git_dir(dir) {
+            r.git_dir_shown = dir
+            if dir == cwd { r.git_dir_shown = "." }
+            give back ki_open_git_dir(r, dir, "", false)
+        }
+        pilot parent = ki_parent(dir)
+        if parent == dir or parent.length() <= ceiling {
+            give back ki_repo_fail(r, KI_REPO_NONE, "not a git repository (or any of the parent directories): .git")
+        }
+        dir = parent
+    }
+    give back r
+}
+
+task ki_inside_work_tree(r: KiRepo) -> bool { give back r.work_tree != "" and ki_is_inside(r.cwd, r.work_tree) }
+
+-- Git compares cwd with $GIT_DIR as it was written, so a relative one is
+-- never "inside". Matched here because scripts see that answer.
+task ki_inside_git_dir(r: KiRepo) -> bool {
+    pilot forced = process::env("GIT_DIR")
+    if forced != "" and r.git_dir_shown == forced { give back ki_is_inside(r.cwd, forced) }
+    give back ki_is_inside(r.cwd, r.git_dir)
+}
+
+-- cwd relative to the work tree, "src/" style; "" at its top or outside.
+task ki_prefix(r: KiRepo) -> word {
+    if not ki_inside_work_tree(r) or r.cwd == r.work_tree { give back "" }
+    pilot mut from = r.work_tree.length()
+    if ki_parent(r.work_tree) != r.work_tree { from += 1 }
+    give back r.cwd.substring(from, r.cwd.length() - from).replace("\\", "/") + "/"
+}

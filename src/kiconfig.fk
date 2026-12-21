@@ -1,0 +1,244 @@
+-- ===================================================================
+-- kiroku::kiconfig: reader for Git configuration files (KI-004)
+-- ===================================================================
+-- One file in, entries out in file order. Follows git-config(1) and Git's
+-- own parser: case-insensitive sections and names, case-sensitive quoted
+-- subsections, quotes, escapes, comments and line continuations.
+--
+-- Deliberately not here: [include] is never followed. The repository
+-- format probe must not read other files (Git's own probe doesn't either),
+-- and an include is an access boundary (plan section 9).
+
+shape KiEntry {
+    -- "section.name" or "section.sub.name": section and name lowercase.
+    key: word
+    value: word
+    -- No "=" at all, which Git reads as true.
+    implicit: bool
+    -- The value is not UTF-8; `value` is then "".
+    undecodable: bool
+}
+
+-- Cursor c (List<int>): c[0] next byte, c[1] line it is on (counted the
+-- way Git's error messages do: the end of the file starts a new line),
+-- c[2] 1 once the end was reached, c[3] 1 after a syntax error.
+fixed pilot KI_LF = 10
+
+-- Next byte, with CRLF read as LF. The end of the file reads as LF.
+task ki_cfg_next(c: List<int>, src: ByteBuffer) -> int {
+    if c[0] >= src.length() {
+        c[2] = 1
+        c[1] = c[1] + 1
+        give back KI_LF
+    }
+    pilot mut b = src.byte_at(c[0])
+    c[0] = c[0] + 1
+    if b == 13 and c[0] < src.length() and src.byte_at(c[0]) == KI_LF {
+        b = KI_LF
+        c[0] = c[0] + 1
+    }
+    if b == KI_LF { c[1] = c[1] + 1 }
+    give back b
+}
+
+-- A syntax error on the line whose end was just read: Git reports that
+-- line, not the next one.
+task ki_cfg_cut_off(c: List<int>) -> void {
+    c[3] = 1
+    c[1] = c[1] - 1
+}
+
+task ki_cfg_space(b: int) -> bool { give back b == 32 or b == 9 or b == 10 or b == 13 }
+task ki_cfg_alpha(b: int) -> bool { give back (b >= 65 and b <= 90) or (b >= 97 and b <= 122) }
+task ki_cfg_keychar(b: int) -> bool { give back ki_cfg_alpha(b) or (b >= 48 and b <= 57) or b == 45 }
+task ki_cfg_lower(b: int) -> int {
+    if b >= 65 and b <= 90 { give back b + 32 }
+    give back b
+}
+
+-- After "[": the section, as the "section." or "section.sub." key prefix.
+task ki_cfg_section(c: List<int>, src: ByteBuffer) -> word {
+    pilot mut name = ByteBuffer::new()
+    pilot mut b = ki_cfg_next(c, src)
+    if b == 93 { c[3] = 1 }
+    repeat while b != 93 and not ki_cfg_space(b) {
+        if not ki_cfg_keychar(b) and b != 46 {
+            c[3] = 1
+            b = 93
+        } else {
+            name.write_byte(ki_cfg_lower(b))
+            b = ki_cfg_next(c, src)
+        }
+    }
+    if b != 93 {
+        -- [section "sub"]: the quoted part keeps its case.
+        if c[2] == 1 { c[3] = 1 }
+        repeat while (b == 32 or b == 9 or b == 13) { b = ki_cfg_next(c, src) }
+        if c[3] == 0 and b == KI_LF { ki_cfg_cut_off(c) }
+        else if b != 34 { c[3] = 1 }
+        name.write_byte(46)
+        if c[3] == 0 { b = ki_cfg_next(c, src) }
+        repeat while c[3] == 0 and b != 34 {
+            if b == 92 { b = ki_cfg_next(c, src) }
+            if b == KI_LF { ki_cfg_cut_off(c) }
+            else {
+                name.write_byte(b)
+                b = ki_cfg_next(c, src)
+            }
+        }
+        if c[3] == 0 and ki_cfg_next(c, src) != 93 { c[3] = 1 }
+    }
+    name.write_byte(46)
+    pilot text = name.to_word()
+    name.release()
+    give back text
+}
+
+-- After "=": the value's bytes, appended to out.
+task ki_cfg_value(c: List<int>, src: ByteBuffer, out: ByteBuffer) -> void {
+    pilot mut o = out
+    pilot mut quoted = false
+    pilot mut comment = false
+    -- Unquoted whitespace counts only once something follows it.
+    pilot mut pending = ""
+    repeat while c[3] == 0 {
+        pilot mut b = ki_cfg_next(c, src)
+        if b == KI_LF {
+            if quoted { ki_cfg_cut_off(c) }
+            give back
+        }
+        if comment { continue }
+        if ki_cfg_space(b) and not quoted {
+            if o.length() > 0 { pending = pending + char_to_word(b) }
+            continue
+        }
+        if not quoted and (b == 35 or b == 59) {
+            comment = true
+            continue
+        }
+        o.write_word(pending)
+        pending = ""
+        if b == 34 {
+            quoted = not quoted
+            continue
+        }
+        if b == 92 {
+            b = ki_cfg_next(c, src)
+            if b == KI_LF { continue }
+            if b == 116 { b = 9 }
+            else if b == 98 { b = 8 }
+            else if b == 110 { b = 10 }
+            else if b != 92 and b != 34 {
+                c[3] = 1
+                give back
+            }
+        }
+        o.write_byte(b)
+    }
+}
+
+-- Every entry of src in file order. bad[0] becomes 0, or the 1-based line
+-- where the syntax broke (entries before it are still given back).
+task ki_config_parse(src: ByteBuffer, bad: List<int>) -> List<KiEntry> {
+    pilot mut entries: List<KiEntry> = []
+    pilot c = [0, 1, 0, 0]
+    -- An UTF-8 byte order mark is skipped, as Git does.
+    if src.length() >= 3 and src.byte_at(0) == 0xEF and src.byte_at(1) == 0xBB and src.byte_at(2) == 0xBF { c[0] = 3 }
+    pilot mut prefix = ""
+    repeat while c[2] == 0 and c[3] == 0 {
+        pilot b = ki_cfg_next(c, src)
+        if ki_cfg_space(b) { continue }
+        if b == 35 or b == 59 {
+            pilot mut skipped = b
+            repeat while skipped != KI_LF { skipped = ki_cfg_next(c, src) }
+            continue
+        }
+        if b == 91 {
+            prefix = ki_cfg_section(c, src)
+            continue
+        }
+        if not ki_cfg_alpha(b) {
+            c[3] = 1
+            continue
+        }
+        pilot mut name = ByteBuffer::new()
+        name.write_byte(ki_cfg_lower(b))
+        pilot mut n = ki_cfg_next(c, src)
+        repeat while ki_cfg_keychar(n) {
+            name.write_byte(ki_cfg_lower(n))
+            n = ki_cfg_next(c, src)
+        }
+        repeat while n == 32 or n == 9 { n = ki_cfg_next(c, src) }
+        pilot mut value = ByteBuffer::new()
+        if n == 61 { ki_cfg_value(c, src, value) }
+        else if n != KI_LF { c[3] = 1 }
+        if c[3] == 0 {
+            pilot text = value.to_word()
+            entries.push(KiEntry {
+                key: prefix + name.to_word(), value: text, implicit: n == KI_LF,
+                undecodable: value.length() > 0 and text == ""
+            })
+        }
+        value.release()
+        name.release()
+    }
+    bad[0] = 0
+    if c[3] != 0 { bad[0] = c[1] }
+    give back entries
+}
+
+-- Position of the last entry for key (the one Git uses), or -1.
+task ki_config_last(entries: List<KiEntry>, key: word) -> int {
+    pilot mut i = entries.length() - 1
+    repeat while i >= 0 {
+        if entries[i].key == key { give back i }
+        i -= 1
+    }
+    give back -1
+}
+
+-- Git's integer syntax: optional sign, digits, optional k/m/g. Gives back
+-- `fallback` for anything else.
+task ki_config_int(text: word, fallback: int) -> int {
+    pilot mut i = 0
+    pilot mut sign = 1
+    if text.length() > 0 and (text.byte_at(0) == 45 or text.byte_at(0) == 43) {
+        if text.byte_at(0) == 45 { sign = -1 }
+        i = 1
+    }
+    pilot first = i
+    pilot mut value = 0
+    repeat while i < text.length() and text.byte_at(i) >= 48 and text.byte_at(i) <= 57 {
+        value = value * 10 + (text.byte_at(i) - 48)
+        -- Git's int is 32 bits; stop long before FREAK's 64 overflow.
+        if value > 0x7FFFFFFF { give back fallback }
+        i += 1
+    }
+    if i == first { give back fallback }
+    if i == text.length() { give back sign * value }
+    if i + 1 != text.length() { give back fallback }
+    pilot unit = ki_cfg_lower(text.byte_at(i))
+    if unit == 107 { value = value * 1024 }
+    else if unit == 109 { value = value * 1048576 }
+    else if unit == 103 { value = value * 1073741824 }
+    else { give back fallback }
+    if value > 0x7FFFFFFF { give back fallback }
+    give back sign * value
+}
+
+-- The boolean value of `key`: 1, 0, -1 when it is not set, -2 when its
+-- value is not a boolean.
+task ki_config_bool(entries: List<KiEntry>, key: word) -> int {
+    pilot at = ki_config_last(entries, key)
+    if at < 0 { give back -1 }
+    if entries[at].undecodable { give back -2 }
+    if entries[at].implicit { give back 1 }
+    pilot text = entries[at].value.to_lower()
+    if text == "true" or text == "yes" or text == "on" { give back 1 }
+    if text == "false" or text == "no" or text == "off" or text == "" { give back 0 }
+    -- No fallback value is safe in-band, so ask twice.
+    pilot n = ki_config_int(text, 0)
+    if n == 0 and ki_config_int(text, 1) == 1 { give back -2 }
+    if n == 0 { give back 0 }
+    give back 1
+}

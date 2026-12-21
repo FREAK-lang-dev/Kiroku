@@ -1,0 +1,94 @@
+-- ===================================================================
+-- kiroku::kirevparse: `ki rev-parse` (KI-004: the repository questions)
+-- ===================================================================
+-- Git syntax, so output, streams and exit codes are Git's: answers go to
+-- stdout in argument order, and a failure prints "fatal: ..." and exits
+-- 128 after whatever was already answered. Only what Kiroku itself lacks
+-- exits 5 (KI_EXIT_UNSUPPORTED).
+
+use self::kicore::{KI_EXIT_OK, KI_EXIT_UNSUPPORTED}
+use self::kirepo::{KiRepo, KI_REPO_OK, KI_REPO_UNSUPPORTED, ki_inside_work_tree, ki_inside_git_dir, ki_prefix}
+
+-- Git's exit status for every fatal error.
+fixed pilot KI_GIT_FATAL = 128
+
+task ki_fatal(message: word) -> int {
+    io::write_err("fatal: " + message + "\n")
+    give back KI_GIT_FATAL
+}
+
+-- The exit code (and message) for a repository that didn't open.
+task ki_repo_refusal(r: KiRepo) -> int {
+    if r.status == KI_REPO_UNSUPPORTED {
+        io::write_err("ki: unsupported: " + r.message + "\n")
+        give back KI_EXIT_UNSUPPORTED
+    }
+    give back ki_fatal(r.message)
+}
+
+task ki_true_false(b: bool) -> word {
+    if b { give back "true" }
+    give back "false"
+}
+
+-- "../" once per directory between cwd and the top of the work tree.
+task ki_cdup(r: KiRepo) -> word {
+    pilot prefix = ki_prefix(r)
+    pilot mut up = ""
+    pilot mut i = 0
+    repeat while i < prefix.length() {
+        if prefix.byte_at(i) == 47 { up = up + "../" }
+        i += 1
+    }
+    give back up
+}
+
+-- Git shows the common directory relative to cwd when it is the plain
+-- .git at the top of the work tree, $GIT_COMMON_DIR as it was written, and
+-- anything else like --git-dir.
+task ki_common_dir_shown(r: KiRepo) -> word {
+    if process::env("GIT_COMMON_DIR") != "" { give back process::env("GIT_COMMON_DIR") }
+    if r.common_dir != r.git_dir { give back r.common_dir }
+    if r.layout == "ordinary" and process::env("GIT_DIR") == "" and ki_inside_work_tree(r) { give back ki_cdup(r) + ".git" }
+    give back r.git_dir_shown
+}
+
+task ki_is_repo_question(option: word) -> bool {
+    give back ["--git-dir", "--absolute-git-dir", "--git-common-dir", "--show-toplevel", "--show-prefix", "--show-cdup", "--is-bare-repository", "--is-inside-work-tree", "--is-inside-git-dir", "--is-shallow-repository", "--show-object-format"].contains(option)
+}
+
+task ki_rev_parse(r: KiRepo, args: List<word>) -> int {
+    if r.status != KI_REPO_OK { give back ki_repo_refusal(r) }
+    pilot mut i = 0
+    repeat while i < args.length() {
+        pilot arg = args[i]
+        i += 1
+        if not ki_is_repo_question(arg) {
+            io::write_err("ki: unsupported: rev-parse can't handle '" + arg + "' yet\n")
+            give back KI_EXIT_UNSUPPORTED
+        }
+        pilot mut answer = ""
+        -- Outside the work tree Git names its top instead, or says nothing
+        -- at all (not even an empty line) when there is none.
+        if arg == "--show-cdup" and not ki_inside_work_tree(r) {
+            if r.work_tree == "" { continue }
+            answer = r.work_tree
+        }
+        else if arg == "--git-dir" { answer = r.git_dir_shown }
+        else if arg == "--absolute-git-dir" { answer = r.git_dir }
+        else if arg == "--git-common-dir" { answer = ki_common_dir_shown(r) }
+        else if arg == "--show-toplevel" {
+            if r.work_tree == "" { give back ki_fatal("this operation must be run in a work tree") }
+            answer = r.work_tree
+        }
+        else if arg == "--show-prefix" { answer = ki_prefix(r) }
+        else if arg == "--show-cdup" { answer = ki_cdup(r) }
+        else if arg == "--is-bare-repository" { answer = ki_true_false(r.bare) }
+        else if arg == "--is-inside-work-tree" { answer = ki_true_false(ki_inside_work_tree(r)) }
+        else if arg == "--is-inside-git-dir" { answer = ki_true_false(ki_inside_git_dir(r)) }
+        else if arg == "--is-shallow-repository" { answer = ki_true_false(r.shallow) }
+        else { answer = r.algo }
+        io::write(answer + "\n")
+    }
+    give back KI_EXIT_OK
+}

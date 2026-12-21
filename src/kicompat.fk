@@ -1,0 +1,37 @@
+-- ===================================================================
+-- kiroku::kicompat: `ki doctor --compat` (KI-004)
+-- ===================================================================
+-- Prints what the format probe found and which engine would serve each
+-- area, with the reason (plan section 6, capability routing). Engine
+-- values are the compatibility matrix's words: "native" or "blocked".
+
+use self::kicore::{KI_EXIT_OK, KI_EXIT_NEGATIVE, KI_EXIT_UNSUPPORTED}
+use self::kienv::{ki_yes_no}
+use self::kirepo::{KiRepo, KI_REPO_OK, KI_REPO_NONE, KI_REPO_REFUSED}
+
+task ki_repo_status_name(status: int) -> word {
+    when status {
+        0 -> { give back "ok" }
+        1 -> { give back "none" }
+        2 -> { give back "refused" }
+        _ -> { give back "unsupported" }
+    }
+}
+
+task ki_compat_keys() -> List<word> {
+    give back ["repository.status", "repository.reason", "repository.layout", "repository.git_dir", "repository.common_dir", "repository.work_tree", "repository.bare", "repository.format", "repository.object_format", "repository.ref_storage", "repository.extensions", "repository.shallow", "repository.alternates", "repository.partial_clone", "engine.discovery", "engine.objects", "engine.refs", "engine.history", "engine.writes"]
+}
+
+task ki_compat_values(r: KiRepo) -> List<word> {
+    pilot mut discovery = "native"
+    if r.status != KI_REPO_OK { discovery = "blocked (repository " + ki_repo_status_name(r.status) + ")" }
+    pilot later = "blocked (not implemented yet)"
+    give back [ki_repo_status_name(r.status), r.message.replace("\n\t", " "), r.layout, r.git_dir, r.common_dir, r.work_tree, ki_yes_no(r.bare), word_from_int(r.format), r.algo, r.ref_storage, r.extensions.replace("\n", ","), ki_yes_no(r.shallow), ki_yes_no(r.alternates), r.partial, discovery, later, later, later, "blocked (Kiroku 0.1 only reads)"]
+}
+
+-- 0 readable, 1 no repository here, 5 Kiroku can't read it.
+task ki_compat_exit(r: KiRepo) -> int {
+    if r.status == KI_REPO_OK { give back KI_EXIT_OK }
+    if r.status == KI_REPO_NONE { give back KI_EXIT_NEGATIVE }
+    give back KI_EXIT_UNSUPPORTED
+}

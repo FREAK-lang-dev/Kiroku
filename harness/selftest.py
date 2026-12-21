@@ -8,6 +8,7 @@
   python3 harness/selftest.py
 """
 import concurrent.futures
+import hashlib
 import os
 import pathlib
 import sys
@@ -34,6 +35,30 @@ PINNED_HEADS = {
     "sha256": "83fb32fca4e75f61ebb44740996ad7b3466fb2601d8a2c2f36ee751cb149d0e9",
 }
 
+# SHA-256 of `git for-each-ref` per fixture, so a changed tag object shows
+# up even when HEAD stays the same. Same update procedure as above.
+PINNED_REFS = {
+    "linear": "ecad36f0e6351d618b4afb7cc81de2e073c067f93716759ffec955187b16de12",
+    "merge": "f6f218eed520f95c6828e4dfca332d49f7fc7448cdb6ae16d1c3eaa06ac53752",
+    "tags": "95ce2cf4ccd9e0140bd855e8f2236b232ef16c30c3bff923a9975ba701f61a1c",
+    "packed": "ce9aacc28e64ec58ae5ef1280362346a06b4c82488a23ab8d3d3c3e554764205",
+    "bare": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "unborn": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "detached": "98f0678353058e146beb4ce5e6e048a322208d9ccac1dbf6b7d1730c9c802a72",
+    "gitfile": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "linked": "2abf7e45f43869e2e785ac22c524ef219df2b194fde1cc3259249fdc5b69dfa2",
+    "sha256": "e2372fd91e2f8f20959543b3686979ec5ee450c567cdcdc39e6d47e6a7e30fb8",
+}
+
+# Replace README.md's loose blob by other valid zlib data under its old name.
+CORRUPT_BLOB = """
+set -e
+blob=$(git rev-parse HEAD:README.md)
+other=$(git rev-parse HEAD:src/lexer.fk)
+path() { echo ".git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-)"; }
+chmod u+w "$(path $blob)"
+cat "$(path $other)" > "$(path $blob)"
+"""
 SWAP_PARENTS = """
 set -e
 new=$(git cat-file commit HEAD | awk '
@@ -71,6 +96,9 @@ MUTANTS = [
      ["git", "commit", "-q", "--allow-empty", "-m", "b"], False, {"commits", "refs"}),
     ("tag-object", "tags", ["git", "tag", "-a", "-m", "a", "t"], ["git", "tag", "-a", "-m", "b", "t"], False,
      {"refs", "objects"}),
+    ("corrupt-blob", "linear", ["true"], sh(CORRUPT_BLOB), False, {"integrity"}),
+    ("broken-head", "linear", ["true"], sh("echo broken > .git/HEAD"), False, {"unreadable"}),
+    ("broken-index", "linear", ["true"], sh("echo xx > .git/index"), False, {"unreadable"}),
     ("readonly-write", "linear", TOUCH_NOTHING, sh("touch .git/ki-cache; git rev-parse HEAD"), True, {"side-effect"}),
     ("readonly-mtime", "linear", TOUCH_NOTHING, sh("touch -d @0 .git/index; git rev-parse HEAD"), True, {"side-effect"}),
 ]
@@ -87,7 +115,7 @@ def check_fixture(name):
         with_rebuild = pathlib.Path(tmp) / "g"
         again = build(name, with_rebuild)
         same = git(again, frozen_env(with_rebuild / "home"), "for-each-ref") == listing
-    return head, same
+    return head, hashlib.sha256(listing).hexdigest(), same
 
 
 def main():
@@ -98,8 +126,8 @@ def main():
         print(("  ok   " if ok else "  FAIL ") + label + ("" if ok else f": {detail}"))
         failures += not ok
 
-    expect("every fixture is pinned", PINNED_HEADS.keys() == FIXTURES.keys(),
-           sorted(PINNED_HEADS.keys() ^ FIXTURES.keys()))
+    expect("every fixture is pinned", PINNED_HEADS.keys() == PINNED_REFS.keys() == FIXTURES.keys(),
+           sorted((PINNED_HEADS.keys() ^ FIXTURES.keys()) | (PINNED_REFS.keys() ^ FIXTURES.keys())))
     controls = [Case(f"control-{name}", name, ["git", "for-each-ref"], ["git", "for-each-ref"], readonly=True)
                 for name in FIXTURES]
     mutants = [Case(name, fixture, reference, candidate, readonly=readonly)
@@ -109,9 +137,10 @@ def main():
         fixtures = pool.map(check_fixture, FIXTURES)
         control_runs = pool.map(run_case, controls)
         mutant_runs = pool.map(run_case, mutants)
-        for name, (head, same) in zip(FIXTURES, fixtures):
-            expect(f"fixture {name} is reproducible", head == PINNED_HEADS.get(name) and same,
-                   f"HEAD {head}, refs same: {same}")
+        for name, (head, refs, same) in zip(FIXTURES, fixtures):
+            expect(f"fixture {name} is reproducible",
+                   head == PINNED_HEADS.get(name) and refs == PINNED_REFS.get(name) and same,
+                   f"HEAD {head}, refs {refs}, same twice: {same}")
         for case, found in zip(controls, control_runs):
             expect(f"git matches itself on {case.fixture}", not found, found)
         for (name, *_, kinds), found in zip(MUTANTS, mutant_runs):

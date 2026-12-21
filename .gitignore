@@ -15,3 +15,4 @@ src/*.c
 # Hangar's per-machine state: the lock records this checkout's absolute path.
 .freak/
 hangar.lock
+__pycache__/

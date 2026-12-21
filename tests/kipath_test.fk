@@ -1,0 +1,29 @@
+use std::test::{test_assert, test_assert_int, test_assert_word}
+use self::kipath::{KI_KIND_NONE, KI_KIND_FILE, KI_KIND_DIR, ki_is_absolute, ki_join, ki_parent, ki_is_inside, ki_kind, ki_kind_followed, ki_real, ki_read_line}
+
+task main() {
+    test_assert_word("join", "a/b", ki_join("a", "b"))
+    test_assert_word("join after a slash", "/b", ki_join("/", "b"))
+    test_assert_word("absolute leaf stands alone", "/x", ki_join("/a", "/x"))
+    test_assert_word("empty leaf", "/a", ki_join("/a", ""))
+    test_assert_word("parent", "/a", ki_parent("/a/b"))
+    test_assert_word("parent ignores trailing slashes", "/a", ki_parent("/a//b//"))
+    test_assert_word("parent of a top entry", "/", ki_parent("/a"))
+    test_assert_word("root is its own parent", "/", ki_parent("/"))
+    test_assert_word("relative parent", ".", ki_parent("a"))
+    test_assert("absolute", ki_is_absolute("/a") and not ki_is_absolute("a/b"))
+    test_assert("inside itself and below", ki_is_inside("/a/b", "/a/b") and ki_is_inside("/a/b/c", "/a/b"))
+    test_assert("a name prefix is not inside", not ki_is_inside("/a/bc", "/a/b"))
+    test_assert("everything is inside the root", ki_is_inside("/a", "/"))
+    test_assert("nothing is inside nowhere", not ki_is_inside("/a", ""))
+
+    test_assert_int("kinds", KI_KIND_DIR, ki_kind("src"))
+    test_assert_int("file", KI_KIND_FILE, ki_kind_followed("src/kipath.fk"))
+    test_assert_int("missing", KI_KIND_NONE, ki_kind_followed("src/nope"))
+    test_assert_word("real path of nothing", "", ki_real("src/nope"))
+    pilot found = [7]
+    test_assert_word("missing line", "", ki_read_line("src/nope", found))
+    test_assert_int("missing is reported", 0, found[0])
+    test_assert("first bytes of a real file", ki_read_line("hangar.toml", found).starts_with("[project]"))
+    test_assert_int("found is reported", 1, found[0])
+}

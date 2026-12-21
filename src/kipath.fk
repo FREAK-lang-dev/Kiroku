@@ -1,0 +1,128 @@
+-- ===================================================================
+-- kiroku::kipath: read-only path and file questions (KI-004)
+-- ===================================================================
+-- The one place the Git reader touches the filesystem. Nothing here can
+-- write. Links are followed the way Git follows them: through the
+-- canonical path, because FREAK's own stat and read refuse links.
+
+--
+-- The lexical helpers are here because 0.16.1's std::path can't be imported
+-- ("unsupported standard module"). They cover the absolute paths discovery
+-- works with: POSIX, Windows drive letters, and UNC shares as prefixes.
+
+fixed pilot KI_KIND_NONE = 0
+fixed pilot KI_KIND_FILE = 1
+fixed pilot KI_KIND_DIR = 2
+fixed pilot KI_KIND_LINK = 3
+fixed pilot KI_KIND_OTHER = 4
+
+task ki_separator_at(path: word, i: int) -> bool {
+    pilot b = path.byte_at(i)
+    give back b == 47 or (b == 92 and process::platform_is_windows())
+}
+
+-- Length of the root prefix: "/" or "C:/"; 0 for a relative path.
+task ki_root_length(path: word) -> int {
+    if path.length() > 0 and ki_separator_at(path, 0) { give back 1 }
+    if process::platform_is_windows() and path.length() > 2 and path.byte_at(1) == 58 and ki_separator_at(path, 2) { give back 3 }
+    give back 0
+}
+
+task ki_is_absolute(path: word) -> bool { give back ki_root_length(path) > 0 }
+
+-- `leaf` seen from `base`; an absolute leaf stands alone.
+task ki_join(base: word, leaf: word) -> word {
+    if ki_is_absolute(leaf) or base == "" { give back leaf }
+    if leaf == "" { give back base }
+    if ki_separator_at(base, base.length() - 1) { give back base + leaf }
+    give back base + "/" + leaf
+}
+
+-- The directory holding `path`; a root is its own parent.
+task ki_parent(path: word) -> word {
+    pilot root = ki_root_length(path)
+    pilot mut end = path.length()
+    repeat while end > root and ki_separator_at(path, end - 1) { end -= 1 }
+    repeat while end > root and not ki_separator_at(path, end - 1) { end -= 1 }
+    repeat while end > root and ki_separator_at(path, end - 1) { end -= 1 }
+    if end == 0 { give back "." }
+    give back path.substring(0, end)
+}
+
+-- Absolute path with links, "." and ".." resolved, or "" when it doesn't
+-- exist or can't be named (FREAK 0.16.1 paths are UTF-8 only).
+task ki_real(path: word) -> word {
+    pilot t = fs::canonical_path(path)
+    pilot mut out = ""
+    if fs::result_ok(t) { out = fs::result_word(t) }
+    fs::result_release(t)
+    -- Windows canonical paths carry the \\?\ device prefix.
+    if out.starts_with("\\\\?\\") { out = out.substring(4, out.length() - 4) }
+    give back out
+}
+
+-- What `path` itself is, links not followed.
+task ki_kind(path: word) -> int {
+    pilot t = fs::stat_checked(path)
+    pilot mut kind = KI_KIND_NONE
+    if fs::result_ok(t) { kind = fs::result_kind(t) }
+    fs::result_release(t)
+    give back kind
+}
+
+-- What `path` leads to, links followed.
+task ki_kind_followed(path: word) -> int {
+    pilot kind = ki_kind(path)
+    if kind != KI_KIND_LINK { give back kind }
+    pilot real = ki_real(path)
+    if real == "" { give back KI_KIND_NONE }
+    give back ki_kind(real)
+}
+
+-- Appends the whole file (links followed) to out. False when it is
+-- missing, unreadable, not a regular file or over FREAK's 64 MiB limit.
+task ki_slurp(path: word, out: ByteBuffer) -> bool {
+    pilot mut o = out
+    pilot mut target = path
+    if ki_kind(path) == KI_KIND_LINK { target = ki_real(path) }
+    if target == "" { give back false }
+    pilot t = fs::read_bytes_ticket(target)
+    pilot fine = fs::result_ok(t)
+    if fine {
+        pilot data = fs::result_bytes(t)
+        pilot n = data.length()
+        o.reserve(o.length() + n)
+        pilot mut i = 0
+        repeat while i < n {
+            o.write_byte(data.byte_at(i))
+            i += 1
+        }
+    }
+    fs::result_release(t)
+    give back fine
+}
+
+-- The file as text with trailing CR and LF bytes removed, for Git's
+-- one-line files (HEAD, gitfiles, commondir). found[0] becomes 1 when the
+-- file could be read, 2 when it was read but isn't UTF-8 (the text is "").
+task ki_read_line(path: word, found: List<int>) -> word {
+    pilot mut data = ByteBuffer::new()
+    found[0] = 0
+    if ki_slurp(path, data) { found[0] = 1 }
+    pilot mut n = data.length()
+    repeat while n > 0 and (data.byte_at(n - 1) == 10 or data.byte_at(n - 1) == 13) { n -= 1 }
+    data.truncate(n)
+    pilot text = data.to_word()
+    if n > 0 and text == "" { found[0] = 2 }
+    data.release()
+    give back text
+}
+
+-- Whether canonical path `path` is `dir` itself or somewhere below it.
+task ki_is_inside(path: word, dir: word) -> bool {
+    if path == "" or dir == "" { give back false }
+    if path == dir { give back true }
+    if ki_parent(dir) == dir { give back path.starts_with(dir) }
+    if not path.starts_with(dir) { give back false }
+    give back ki_separator_at(path, dir.length())
+}

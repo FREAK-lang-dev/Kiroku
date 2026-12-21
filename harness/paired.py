@@ -12,6 +12,8 @@ A difference is (kind, detail). Kinds:
   index refs head           stages, every ref with its value, HEAD itself
   parent-order commits      same commit but reordered parents; other history changes
   objects                   other reachable objects
+  integrity                 git fsck reports something else (corrupt object bytes)
+  unreadable                stock Git can't inspect the candidate's result at all
   side-effect               a read-only case changed any byte, mode or mtime
 """
 import collections
@@ -91,6 +93,11 @@ def commit_table(repo, env, oids):
     return table
 
 
+def fsck(repo, env):
+    result = run(["git", "fsck", "--full", "--no-dangling", "--no-progress"], repo, env)
+    return result.returncode, result.stdout + result.stderr
+
+
 def repo_state(repo, env):
     """What stock Git sees in the repository after a command ran. env is
     the plain frozen one: a case's own variables must not skew the reading."""
@@ -112,6 +119,8 @@ def repo_state(repo, env):
         "index": b"" if bare else git(repo, env, "ls-files", "--stage", "-z"),
         "commits": commit_table(repo, env, commits),
         "objects": set(reachable),
+        # IDs alone would miss an object file whose bytes were replaced.
+        "integrity": fsck(repo, env),
         "worktree": {} if bare else {path: entry for path, entry in disk_manifest(repo, False).items()
                                      if path.split(b"/")[0] != b".git"},
     }
@@ -120,18 +129,26 @@ def repo_state(repo, env):
 @dataclasses.dataclass
 class Side:
     result: subprocess.CompletedProcess
-    state: dict
+    state: dict                # None when Git couldn't inspect the repository
+    trouble: str               # why it couldn't
     before: dict
     after: dict
 
 
-def run_side(case, argv, root, path=None):
+def run_side(case, argv, root, path=None, trusted=True):
+    """Build, run, inspect. Only an untrusted side (the candidate) may leave
+    a repository Git can't read: that is a finding, not a harness bug."""
     repo = build(case.fixture, root)
     env = dict(frozen_env(root / "home", path), **case.env)
     before = disk_manifest(root, True)
     result = run(argv, repo / case.cwd, env, case.stdin)
     after = disk_manifest(root, True)
-    return Side(result, repo_state(repo, frozen_env(root / "home")), before, after)
+    try:
+        return Side(result, repo_state(repo, frozen_env(root / "home")), "", before, after)
+    except (RuntimeError, OSError) as error:
+        if trusted:
+            raise
+        return Side(result, None, str(error), before, after)
 
 
 def excerpt(value):
@@ -174,6 +191,11 @@ def compare(case, left, right):
         a, b = getattr(left.result, stream), getattr(right.result, stream)
         if a != b and stream not in case.ignore:
             out.append(Difference(stream, first_difference(a, b)))
+    if case.readonly:
+        out += compare_maps(right.before, right.after,
+                            lambda path, x, y: Difference("side-effect", f"{path!r}: before {x}, after {y}"))
+    if right.state is None:
+        return out + [Difference("unreadable", right.trouble)]
     a, b = left.state, right.state
     for path in sorted(set(a["worktree"]) | set(b["worktree"])):
         x, y = a["worktree"].get(path), b["worktree"].get(path)
@@ -194,9 +216,9 @@ def compare(case, left, right):
     for oid in sorted((a["objects"] ^ b["objects"]) - known):
         side = "git" if oid in a["objects"] else "candidate"
         out.append(Difference("objects", f"{oid} is only reachable on the {side} side"))
-    if case.readonly:
-        out += compare_maps(right.before, right.after,
-                            lambda path, x, y: Difference("side-effect", f"{path!r}: before {x}, after {y}"))
+    if a["integrity"] != b["integrity"]:
+        out.append(Difference("integrity", f"git fsck: git side {excerpt(a['integrity'])}, "
+                              f"candidate side {excerpt(b['integrity'])}"))
     return out
 
 
@@ -207,7 +229,7 @@ def run_case(case, report_dir=None):
         root = pathlib.Path(tmp) / "side"
         left = run_side(case, case.git, root)
         shutil.rmtree(root)
-        right = run_side(case, case.candidate, root, case.path)
+        right = run_side(case, case.candidate, root, case.path, trusted=False)
     differences = compare(case, left, right)
     if report_dir is not None:
         target = pathlib.Path(report_dir) / case.name

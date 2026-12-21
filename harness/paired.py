@@ -29,7 +29,7 @@ import stat
 import subprocess
 import tempfile
 
-from fixtures import build
+from fixtures import REFUSED, build
 from gitenv import frozen_env, git, run
 
 Difference = collections.namedtuple("Difference", "kind detail")
@@ -98,10 +98,14 @@ def fsck(repo, env):
     return result.returncode, result.stdout + result.stderr
 
 
-def repo_state(repo, env):
+def repo_state(repo, env, refused=False):
     """What stock Git sees in the repository after a command ran. env is
     the plain frozen one: a case's own variables must not skew the reading."""
-    bare = git(repo, env, "rev-parse", "--is-bare-repository").strip() == b"true"
+    if refused:
+        # Git doesn't work here on either side: only the files can be compared.
+        return {"head": b"", "refs": {}, "index": b"", "commits": {}, "objects": set(), "integrity": "",
+                "worktree": disk_manifest(repo, False)}
+    has_tree = git(repo, env, "rev-parse", "--is-inside-work-tree").strip() == b"true"
     git_dir = pathlib.Path(os.fsdecode(git(repo, env, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
     head = (git_dir / "HEAD").read_bytes()
     refs = {}
@@ -116,12 +120,12 @@ def repo_state(repo, env):
     return {
         "head": head,
         "refs": refs,
-        "index": b"" if bare else git(repo, env, "ls-files", "--stage", "-z"),
+        "index": git(repo, env, "ls-files", "--stage", "-z") if has_tree else b"",
         "commits": commit_table(repo, env, commits),
         "objects": set(reachable),
         # IDs alone would miss an object file whose bytes were replaced.
         "integrity": fsck(repo, env),
-        "worktree": {} if bare else {path: entry for path, entry in disk_manifest(repo, False).items()
+        "worktree": {path: entry for path, entry in disk_manifest(repo, False).items()
                                      if path.split(b"/")[0] != b".git"},
     }
 
@@ -139,12 +143,16 @@ def run_side(case, argv, root, path=None, trusted=True):
     """Build, run, inspect. Only an untrusted side (the candidate) may leave
     a repository Git can't read: that is a finding, not a harness bug."""
     repo = build(case.fixture, root)
-    env = dict(frozen_env(root / "home", path), **case.env)
+    # "@ROOT@" in a case stands for the fixture's root, the same path on
+    # both sides.
+    argv = [str(a).replace("@ROOT@", str(root)) for a in argv]
+    env = {**frozen_env(root / "home", path),
+           **{name: value.replace("@ROOT@", str(root)) for name, value in case.env.items()}}
     before = disk_manifest(root, True)
     result = run(argv, repo / case.cwd, env, case.stdin)
     after = disk_manifest(root, True)
     try:
-        return Side(result, repo_state(repo, frozen_env(root / "home")), "", before, after)
+        return Side(result, repo_state(repo, frozen_env(root / "home"), case.fixture in REFUSED), "", before, after)
     except (RuntimeError, OSError) as error:
         if trusted:
             raise

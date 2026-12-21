@@ -16,7 +16,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from fixtures import FIXTURES, build  # noqa: E402
-from gitenv import frozen_env, git  # noqa: E402
+from gitenv import frozen_env, git, run  # noqa: E402
 from paired import Case, run_case  # noqa: E402
 
 # HEAD per fixture. Literal on purpose: these are the expected results of
@@ -33,6 +33,15 @@ PINNED_HEADS = {
     "gitfile": "5ba9e1124041f381f1633aef3781bcd74e95e5e5",
     "linked": "a1beaa89a59b443051ee6dcdf101c2c894d90115",
     "sha256": "83fb32fca4e75f61ebb44740996ad7b3466fb2601d8a2c2f36ee751cb149d0e9",
+    "nested": "277ff77529f950c2b9678a3e248f9a2a1909fe15",
+    "linked_dotgit": "5ba9e1124041f381f1633aef3781bcd74e95e5e5",
+    "shallow": "1f40e5c713ddd215a651b61edf35dc857c60800f",
+    "alternates": "8c1fe0a62a51344b467e9f3a611f4ee904a14a0b",
+    "worktree_config": "a1beaa89a59b443051ee6dcdf101c2c894d90115",
+    "moved_tree": "5ba9e1124041f381f1633aef3781bcd74e95e5e5",
+    "bare_dotgit": "5ba9e1124041f381f1633aef3781bcd74e95e5e5",
+    "version_one": "5ba9e1124041f381f1633aef3781bcd74e95e5e5",
+    "ignored_extension": "",
 }
 
 # SHA-256 of `git for-each-ref` per fixture, so a changed tag object shows
@@ -48,6 +57,15 @@ PINNED_REFS = {
     "gitfile": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
     "linked": "2abf7e45f43869e2e785ac22c524ef219df2b194fde1cc3259249fdc5b69dfa2",
     "sha256": "e2372fd91e2f8f20959543b3686979ec5ee450c567cdcdc39e6d47e6a7e30fb8",
+    "nested": "8927cb305139d73945e13a6b6f338f2e44a2c0b19d99dfab07c2647e7382ff22",
+    "linked_dotgit": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "shallow": "d0b589e98b8a6a3ff40321f265d1e600edc9a875267974adba8e84c13c3aad4d",
+    "alternates": "346f885e69d69f75fe2ac5a9d8af10725ba6a01a48636beb34baf72f2ad4f503",
+    "worktree_config": "2abf7e45f43869e2e785ac22c524ef219df2b194fde1cc3259249fdc5b69dfa2",
+    "moved_tree": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "bare_dotgit": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "version_one": "e8ccfb645afaafcb5d4eed4617546f09008d33ab95f1f3db1b7c764edba4b49d",
+    "ignored_extension": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 }
 
 # Replace README.md's loose blob by other valid zlib data under its old name.
@@ -109,7 +127,7 @@ def check_fixture(name):
         root = pathlib.Path(tmp) / "f"
         repo = build(name, root)
         env = frozen_env(root / "home")
-        head = "" if name == "unborn" else git(repo, env, "rev-parse", "HEAD").decode().strip()
+        head = run(["git", "rev-parse", "-q", "--verify", "HEAD"], repo, env).stdout.decode().strip()
         git(repo, env, "fsck", "--strict", "--no-dangling")
         listing = git(repo, env, "for-each-ref")
         with_rebuild = pathlib.Path(tmp) / "g"

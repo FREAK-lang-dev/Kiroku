@@ -169,7 +169,148 @@ def sha256(b):
     linear(b)
 
 
-FIXTURES = {f.__name__: f for f in (linear, merge, tags, packed, bare, unborn, detached, gitfile, linked, sha256)}
+def nested(b):
+    """A repository inside another one's ignored directory, plus subdirectories."""
+    b.init()
+    b.write(".gitignore", "inner/\n")
+    b.write("deep/er/file", "one\n")
+    b.commit("Outer\n")
+    os.mkdir(b.repo / "inner")
+    b.git("init", "-q", "-b", "inner-main", "inner")
+    # Not repositories: discovery has to walk past both.
+    os.makedirs(b.repo / "deep" / "empty-git" / ".git")
+    os.makedirs(b.repo / "deep" / "no-refs" / ".git" / "objects")
+    (b.repo / "deep" / "no-refs" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+
+
+def linked_dotgit(b):
+    """.git is a symbolic link to the git directory."""
+    b.init()
+    b.write("file", "one\n")
+    b.commit("One\n")
+    os.rename(b.repo / ".git", b.root / "elsewhere")
+    os.symlink("../elsewhere", b.repo / ".git")
+
+
+def shallow(b):
+    """A depth-1 clone of the linear history."""
+    b.init()
+    for number in ("One", "Two", "Three"):
+        b.write("file", number)
+        b.commit(number + "\n")
+    os.rename(b.repo, b.root / "source")
+    b.git("clone", "-q", "--depth=1", (b.root / "source").as_uri(), "repo", cwd=b.root)
+
+
+def alternates(b):
+    """A clone that borrows its objects from ../source."""
+    b.init()
+    b.write("file", "one\n")
+    b.commit("One\n")
+    os.rename(b.repo, b.root / "source")
+    b.git("clone", "-q", "--shared", "source", "repo", cwd=b.root)
+    b.write("file", "two\n")
+    b.commit("Two\n")
+
+
+def worktree_config(b):
+    """extensions.worktreeConfig: a bare common config, and a linked
+    worktree with a config.worktree of its own."""
+    linked(b)
+    b.git("config", "extensions.worktreeConfig", "true")
+    b.git("config", "--worktree", "core.bare", "false")
+    b.git("config", "--file", str(b.root / "primary/.git/config"), "core.bare", "true")
+
+
+def moved_tree(b):
+    """core.worktree points at ../tree, relative to the git directory."""
+    b.init()
+    b.write("file", "one\n")
+    b.commit("One\n")
+    os.makedirs(b.root / "tree" / "sub")
+    os.rename(b.repo / "file", b.root / "tree" / "file")
+    b.git("config", "core.worktree", "../../tree")
+
+
+def bare_dotgit(b):
+    """core.bare is true although the git directory is called .git."""
+    b.init()
+    b.write("file", "one\n")
+    b.commit("One\n")
+    b.git("config", "core.bare", "true")
+
+
+def version_one(b):
+    """Format version 1 with extensions every Git since 2.20 knows."""
+    b.init()
+    b.write("file", "one\n")
+    b.commit("One\n")
+    b.git("config", "core.repositoryformatversion", "1")
+    b.git("config", "extensions.noop", "whatever")
+    b.git("config", "extensions.preciousObjects", "true")
+
+
+def ignored_extension(b):
+    """Format version 0 ignores extensions it doesn't know."""
+    b.init()
+    b.git("config", "extensions.kirokuTest", "1")
+
+
+def _spoiled(key, value):
+    def recipe(b):
+        b.init()
+        b.git("config", key, value)
+    return recipe
+
+
+def _with_version_one(key, value):
+    def recipe(b):
+        b.init()
+        b.git("config", "core.repositoryformatversion", "1")
+        # Last: Git refuses to touch the config from here on.
+        b.git("config", key, value)
+    return recipe
+
+
+def _dot_git_file(text):
+    def recipe(b):
+        b.repo.mkdir(parents=True)
+        b.write(".git", text)
+    return recipe
+
+
+def bad_config(b):
+    """The config has a syntax error on line 3."""
+    b.init()
+    (b.repo / ".git" / "config").write_text("[core]\n\tbare = false\n\t!oops\n")
+
+
+def none(b):
+    """No repository at all."""
+    b.repo.mkdir(parents=True)
+
+
+FIXTURES = {f.__name__: f for f in (
+    linear, merge, tags, packed, bare, unborn, detached, gitfile, linked, sha256, nested, linked_dotgit, shallow,
+    alternates, worktree_config, moved_tree, bare_dotgit, version_one, ignored_extension)}
+
+# Directories stock Git refuses to work in. Kept apart because the harness
+# can't ask Git about their refs or objects.
+REFUSED = {
+    "none": none,
+    "bad_config": bad_config,
+    "future_version": _spoiled("core.repositoryformatversion", "2"),
+    "misplaced_extension": _spoiled("extensions.objectFormat", "sha1"),
+    "unknown_extension": _with_version_one("extensions.kirokuTest", "1"),
+    "unknown_object_format": _with_version_one("extensions.objectFormat", "md5"),
+    "bad_gitfile": _dot_git_file("not a gitfile\n"),
+    "dangling_gitfile": _dot_git_file("gitdir: ../missing\n"),
+}
+
+# Readable by some Git versions, not by Kiroku; never paired.
+UNSUPPORTED = {
+    "reftable": _with_version_one("extensions.refStorage", "reftable"),
+}
 
 
 def build(name, root):
@@ -182,14 +323,15 @@ def build(name, root):
     home = root / "home"
     home.mkdir()
     builder = Builder(root, home)
-    FIXTURES[name](builder)
+    {**FIXTURES, **REFUSED, **UNSUPPORTED}[name](builder)
     return builder.repo
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in FIXTURES:
-        for name, recipe in FIXTURES.items():
-            print(f"{name:10} {recipe.__doc__.splitlines()[0]}")
+    recipes = {**FIXTURES, **REFUSED, **UNSUPPORTED}
+    if len(sys.argv) != 3 or sys.argv[1] not in recipes:
+        for name, recipe in recipes.items():
+            print(f"{name:22} {(recipe.__doc__ or 'A repository spoiled as named.').splitlines()[0]}")
         return 0 if len(sys.argv) == 1 else 2
     print(build(sys.argv[1], sys.argv[2]))
     return 0

@@ -176,7 +176,8 @@ def build(name, root):
     """Build recipe `name` under root (which must not exist yet) and return
     the directory commands run in. Everything the recipe makes, linked
     primaries and separate Git directories included, stays under root."""
-    root = pathlib.Path(root)
+    # Absolute: recipes hand paths below root to Git running elsewhere.
+    root = pathlib.Path(root).absolute()
     root.mkdir(parents=True)
     home = root / "home"
     home.mkdir()

@@ -30,6 +30,12 @@ QUESTIONS = ["--git-dir", "--absolute-git-dir", "--git-common-dir", "--show-pref
 
 WORDING = {"stderr": "the wording of Git's setup errors changes between Git releases"}
 
+# Questions a case leaves out because Git releases disagree on the answer.
+LEFT_OUT = {
+    # From inside a relative $GIT_DIR: 2.43 says false, 2.56 says true.
+    "git-dir-bare": {"--is-inside-git-dir"},
+}
+
 # (name, fixture, directory below the repo, environment)
 PLACES = [
     ("subdirectory", "nested", "deep/er", {}),
@@ -62,7 +68,8 @@ PLACES = [
 
 def discovery_cases(ki):
     def case(name, fixture, cwd=".", env=None, **more):
-        return Case(f"discover-{name}", fixture, ["git", "rev-parse", *QUESTIONS], [ki, "rev-parse", *QUESTIONS],
+        questions = [q for q in QUESTIONS if q not in LEFT_OUT.get(name, ())]
+        return Case(f"discover-{name}", fixture, ["git", "rev-parse", *questions], [ki, "rev-parse", *questions],
                     cwd=cwd, env=env or {}, readonly=True, **more)
     for fixture in FIXTURES:
         yield case(fixture, fixture)

@@ -380,13 +380,9 @@ task ki_discover(start: word) -> KiRepo {
 
 task ki_inside_work_tree(r: KiRepo) -> bool { give back r.work_tree != "" and ki_is_inside(r.cwd, r.work_tree) }
 
--- Git compares cwd with $GIT_DIR as it was written, so a relative one is
--- never "inside". Matched here because scripts see that answer.
-task ki_inside_git_dir(r: KiRepo) -> bool {
-    pilot forced = process::env("GIT_DIR")
-    if forced != "" and r.git_dir_shown == forced { give back ki_is_inside(r.cwd, forced) }
-    give back ki_is_inside(r.cwd, r.git_dir)
-}
+-- Older Git (seen in 2.43) never counts cwd as inside a relative $GIT_DIR;
+-- newer Git (seen in 2.56) does, and that is the answer given here.
+task ki_inside_git_dir(r: KiRepo) -> bool { give back ki_is_inside(r.cwd, r.git_dir) }
 
 -- cwd relative to the work tree, "src/" style; "" at its top or outside.
 task ki_prefix(r: KiRepo) -> word {

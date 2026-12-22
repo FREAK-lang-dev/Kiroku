@@ -9,7 +9,8 @@ only be left out of a comparison with a written reason.
 A difference is (kind, detail). Kinds:
   exit stdout stderr        the command's own results
   worktree mode             file contents, links and presence; permission bits
-  index refs head           stages, every ref with its value, HEAD itself
+                            (also in the fixture's other worktrees, as ../name)
+  index refs head           stages and flags, every ref with its value, HEAD itself
   parent-order commits      same commit but reordered parents; other history changes
   objects                   other reachable objects
   integrity                 git fsck reports something else (corrupt object bytes)
@@ -93,18 +94,54 @@ def commit_table(repo, env, oids):
     return table
 
 
+# The index flags that change what Git does with an entry, from read-cache.h:
+# assume-unchanged, skip-worktree and intent-to-add. The other bits describe
+# how the entry is stored, and the stat fields differ between any two runs.
+INDEX_FLAGS = 0x8000 | 1 << 30 | 1 << 29
+# Lines "ls-files --debug" prints below each path; the flags end the last one.
+DEBUG_LINES = 5
+
+
+def index_state(repo, env):
+    """(stages, flags of each entry). --stage alone can't tell "add -N" from
+    "add" of an empty file."""
+    stages = git(repo, env, "ls-files", "--stage", "-z")
+    flags = []
+    for piece in git(repo, env, "ls-files", "--debug", "-z").split(b"\0")[1:]:
+        last = piece.split(b"\n")[DEBUG_LINES - 1]
+        flags.append(int(last.rpartition(b"flags: ")[2], 16) & INDEX_FLAGS)
+    return stages, flags
+
+
+def surroundings(root, repo):
+    """The manifest of what lies beside the repository: other worktrees and
+    the home directory. Git directories are left out, as inside the
+    repository: refs, objects and fsck cover what matters there."""
+    beside = {}
+    inside = os.path.relpath(repo, root).encode()
+    git_dirs = []
+    for path, entry in sorted(disk_manifest(root, False).items()):
+        if any(path == top or path.startswith(top + b"/") for top in [inside, *git_dirs]):
+            continue
+        if entry[0] == "dir" and (root / os.fsdecode(path) / "HEAD").is_file():
+            git_dirs.append(path)
+            continue
+        beside[b"../" + path] = entry
+    return beside
+
+
 def fsck(repo, env):
     result = run(["git", "fsck", "--full", "--no-dangling", "--no-progress"], repo, env)
     return result.returncode, result.stdout + result.stderr
 
 
-def repo_state(repo, env, refused=False):
+def repo_state(repo, root, env, refused=False):
     """What stock Git sees in the repository after a command ran. env is
     the plain frozen one: a case's own variables must not skew the reading."""
     if refused:
         # Git doesn't work here on either side: only the files can be compared.
-        return {"head": b"", "refs": {}, "index": b"", "commits": {}, "objects": set(), "integrity": "",
-                "worktree": disk_manifest(repo, False)}
+        return {"head": b"", "refs": {}, "index": (b"", []), "commits": {}, "objects": set(),
+                "integrity": "", "worktree": {**disk_manifest(repo, False), **surroundings(root, repo)}}
     has_tree = git(repo, env, "rev-parse", "--is-inside-work-tree").strip() == b"true"
     git_dir = pathlib.Path(os.fsdecode(git(repo, env, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
     head = (git_dir / "HEAD").read_bytes()
@@ -120,13 +157,14 @@ def repo_state(repo, env, refused=False):
     return {
         "head": head,
         "refs": refs,
-        "index": git(repo, env, "ls-files", "--stage", "-z") if has_tree else b"",
+        "index": index_state(repo, env) if has_tree else (b"", []),
         "commits": commit_table(repo, env, commits),
         "objects": set(reachable),
         # IDs alone would miss an object file whose bytes were replaced.
         "integrity": fsck(repo, env),
-        "worktree": {path: entry for path, entry in disk_manifest(repo, False).items()
-                                     if path.split(b"/")[0] != b".git"},
+        "worktree": {**surroundings(root, repo),
+                     **{path: entry for path, entry in disk_manifest(repo, False).items()
+                        if path.split(b"/")[0] != b".git"}},
     }
 
 
@@ -152,7 +190,7 @@ def run_side(case, argv, root, path=None, trusted=True):
     result = run(argv, repo / case.cwd, env, case.stdin)
     after = disk_manifest(root, True)
     try:
-        return Side(result, repo_state(repo, frozen_env(root / "home"), case.fixture in REFUSED), "", before, after)
+        return Side(result, repo_state(repo, root, frozen_env(root / "home"), case.fixture in REFUSED), "", before, after)
     except (RuntimeError, OSError) as error:
         if trusted:
             raise
@@ -213,8 +251,11 @@ def compare(case, left, right):
             out.append(Difference("mode", f"{path!r}: git {x[1]:04o}, candidate {y[1]:04o}"))
         else:
             out.append(Difference("worktree", f"{path!r}: git {x}, candidate {y}"))
-    if a["index"] != b["index"]:
-        out.append(Difference("index", first_difference(a["index"], b["index"])))
+    if a["index"][0] != b["index"][0]:
+        out.append(Difference("index", first_difference(a["index"][0], b["index"][0])))
+    elif a["index"][1] != b["index"][1]:
+        shown = [" ".join(f"{flags:x}" for flags in side["index"][1]) for side in (a, b)]
+        out.append(Difference("index", f"entry flags: git {shown[0]}, candidate {shown[1]}"))
     if a["head"] != b["head"]:
         out.append(Difference("head", f"git {a['head']!r}, candidate {b['head']!r}"))
     out += compare_maps(a["refs"], b["refs"],

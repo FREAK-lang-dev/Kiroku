@@ -2,10 +2,9 @@
 """Kiroku test runner (KI-001).
 
 Runs the pin check and the differential harness self-test (KI-003), then
-for each backend: the `freak test` suites, a
-build of `ki`, CLI contract checks and paired Git cases
-(harness/cases.py) against that binary, and the KI-002
-capability probe (probes/run_probes.py) against its pinned verdicts.
+for each backend: the `freak test` suites, a build of `ki`, CLI contract
+checks and paired Git cases (harness/cases.py) against that binary, and the
+KI-002 capability probe (probes/run_probes.py) against its pinned verdicts.
 
   python3 tools/run_tests.py              # LLVM and C backends
   python3 tools/run_tests.py --backend c  # one backend

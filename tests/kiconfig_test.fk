@@ -1,0 +1,78 @@
+-- Expected values and error lines are what `git config --file <f> --list`
+-- reports. Git older than 2.45 turns inner tabs into spaces; Kiroku keeps
+-- them, like later releases.
+use std::test::{test_assert, test_assert_int, test_assert_word}
+use self::kiconfig::{KiEntry, ki_config_parse, ki_config_last, ki_config_int, ki_config_bool}
+
+task parse(text: word) -> List<KiEntry> {
+    pilot mut b = ByteBuffer::new()
+    b.write_word(text)
+    pilot parsed = ki_config_parse(b, [0])
+    b.release()
+    give back parsed
+}
+
+task bad_line(text: word) -> int {
+    pilot mut b = ByteBuffer::new()
+    b.write_word(text)
+    pilot bad = [0]
+    ki_config_parse(b, bad)
+    b.release()
+    give back bad[0]
+}
+
+task value_of(text: word, key: word) -> word {
+    pilot entries = parse(text)
+    pilot at = ki_config_last(entries, key)
+    if at < 0 { give back "<unset>" }
+    give back entries[at].value
+}
+
+task main() {
+    test_assert_word("plain", "0", value_of("[core]\n\trepositoryformatversion = 0\n", "core.repositoryformatversion"))
+    test_assert_word("names fold case", "x", value_of("[CoRe]\nRepositoryFormatVersion=x\n", "core.repositoryformatversion"))
+    test_assert_word("subsection keeps case", "u", value_of("[remote \"Up \\\"1\\\\\"]\nurl = u\n", "remote.Up \"1\\.url"))
+    test_assert_word("old dotted subsection folds case", "u", value_of("[remote.Up]\nurl = u\n", "remote.up.url"))
+    test_assert_word("last one wins", "2", value_of("[a]\nb = 1\n[a]\nb = 2\n", "a.b"))
+    test_assert_word("comments", "v", value_of("# c\n; d\n[a] ; e\nb = v # f\n", "a.b"))
+    test_assert_word("quotes keep spaces and #", " v # ", value_of("[a]\nb = \" v # \" \n", "a.b"))
+    test_assert_word("inner spaces stay, trailing go", "x  y", value_of("[a]\nb = x  y  \n", "a.b"))
+    test_assert_word("escapes", "t\tn\nq\"b\\", value_of("[a]\nb = t\\tn\\nq\\\"b\\\\\n", "a.b"))
+    test_assert_word("continuation", "one two", value_of("[a]\nb = one \\\ntwo\n", "a.b"))
+    test_assert_word("CRLF", "v", value_of("[a]\r\nb = v\r\n", "a.b"))
+    test_assert_word("no final newline", "v", value_of("[a]\nb = v", "a.b"))
+    test_assert_word("key on the section line", "v", value_of("[a] b = v\n", "a.b"))
+    test_assert_word("byte order mark", "v", value_of("\xEF\xBB\xBF[a]\nb = v\n", "a.b"))
+    test_assert_word("unset", "<unset>", value_of("[a]\nb = v\n", "a.c"))
+
+    test_assert_int("good file", 0, bad_line("[a]\nb = v\n"))
+    test_assert_int("unclosed quote", 2, bad_line("[a]\nb = \"v\n"))
+    test_assert_int("bad escape", 3, bad_line("[a]\nb = v\nc = \\q\n"))
+    test_assert_int("bad name", 2, bad_line("[a]\n1b = v\n"))
+    test_assert_int("junk after name", 2, bad_line("[a]\nb c\n"))
+    test_assert_int("unclosed section", 1, bad_line("[a\nb = v\n"))
+    test_assert_int("bad subsection", 1, bad_line("[a b]\n"))
+    test_assert_int("section at end of file (Git counts one more line)", 2, bad_line("[a"))
+
+    -- A value that is not UTF-8 is flagged, not mangled.
+    pilot mut raw = ByteBuffer::new()
+    raw.write_word("[user]\nname = ")
+    raw.write_byte(0xE9)
+    raw.write_word("\n[a]\nb = v\n")
+    pilot odd = ki_config_parse(raw, [0])
+    test_assert("undecodable flagged", odd[0].undecodable)
+    test_assert_word("and parsing goes on", "v", odd[1].value)
+
+    test_assert_int("int", 12, ki_config_int("12", -9))
+    test_assert_int("negative", -3, ki_config_int("-3", -9))
+    test_assert_int("unit", 2048, ki_config_int("2k", -9))
+    test_assert_int("not an int", -9, ki_config_int("1x2", -9))
+    test_assert_int("too big", -9, ki_config_int("99999999999999999999", -9))
+    test_assert_int("bool implicit", 1, ki_config_bool(parse("[a]\nb\n"), "a.b"))
+    test_assert_int("bool yes", 1, ki_config_bool(parse("[a]\nb = YES\n"), "a.b"))
+    test_assert_int("bool empty", 0, ki_config_bool(parse("[a]\nb =\n"), "a.b"))
+    test_assert_int("bool number", 1, ki_config_bool(parse("[a]\nb = -2\n"), "a.b"))
+    test_assert_int("bool zero", 0, ki_config_bool(parse("[a]\nb = 0\n"), "a.b"))
+    test_assert_int("bool junk", -2, ki_config_bool(parse("[a]\nb = maybe\n"), "a.b"))
+    test_assert_int("bool unset", -1, ki_config_bool(parse(""), "a.b"))
+}

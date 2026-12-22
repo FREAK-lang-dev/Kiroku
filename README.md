@@ -12,7 +12,9 @@ Needs the FREAK release pinned in `toolchain.toml` (0.16.1) and clang on PATH.
 freak build              # builds src/main (the ki CLI)
 ./src/main version
 ./src/main doctor --env  # reproducible environment manifest (--json for the envelope)
-python3 tools/run_tests.py   # pins, harness self-test, suites, CLI contract and probe, LLVM + C
+./src/main doctor --compat  # what this repository is, and which engine reads it
+./src/main rev-parse --git-dir --show-toplevel  # Git's repository questions, no Git needed
+python3 tools/run_tests.py   # pins, harness, suites, CLI contract, paired Git cases and probe, LLVM + C
 ```
 
 CI (`.github/workflows/ci.yml`) downloads the pinned release, checks its SHA-256 and runs the same script.

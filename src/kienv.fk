@@ -5,7 +5,7 @@
 -- the same machine and toolchain give identical bytes. Tools are probed
 -- with argv vectors, never a shell.
 
-use self::kicore::{KI_VERSION, KI_FREAK_PIN, KI_GIT_MINIMUM, KI_JSON_SCHEMA, ki_version_compare, ki_json_quote}
+use self::kicore::{KI_VERSION, KI_FREAK_PIN, KI_GIT_MINIMUM, KI_JSON_SCHEMA, ki_version_compare}
 
 -- How long a probe subprocess may run, and how much output we keep.
 -- Generous: version probes print one short line.
@@ -143,16 +143,4 @@ task ki_env_text(keys: List<word>, values: List<word>) -> word {
         i += 1
     }
     give back out
-}
-
--- The versioned JSON envelope (plan section 2) around the manifest.
-task ki_env_json(keys: List<word>, values: List<word>) -> word {
-    pilot mut fields = ""
-    pilot mut i = 0
-    repeat while i < keys.length() {
-        if i > 0 { fields = fields + "," }
-        fields = fields + ki_json_quote(keys[i]) + ":" + ki_json_quote(values[i])
-        i += 1
-    }
-    give back "{\"schema\":" + word_from_int(KI_JSON_SCHEMA) + ",\"command\":\"doctor --env\",\"mode\":\"none\",\"operation\":null,\"result\":{" + fields + "},\"warnings\":[],\"errors\":[]}"
 }

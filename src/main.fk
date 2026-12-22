@@ -1,13 +1,18 @@
--- ki: the Kiroku command line (KI-001 skeleton).
+-- ki: the Kiroku command line.
 
-use self::kicore::{KI_EXIT_OK, KI_EXIT_USAGE, ki_version_line}
-use self::kienv::{ki_env_keys, ki_env_values, ki_env_text, ki_env_json}
+use self::kicore::{KI_EXIT_OK, KI_EXIT_USAGE, ki_version_line, ki_json_envelope}
+use self::kienv::{ki_env_keys, ki_env_values, ki_env_text}
+use self::kirepo::{ki_discover, KI_REPO_OK}
+use self::kirevparse::{ki_rev_parse}
+use self::kicompat::{ki_compat_keys, ki_compat_values, ki_compat_exit, ki_repo_status_name}
 
 task ki_usage() -> word {
     pilot mut out = "usage: ki <command> [options]\n\n"
     out = out + "commands:\n"
     out = out + "  version              print the Kiroku and FREAK versions\n"
     out = out + "  doctor --env [--json] print the reproducible environment manifest\n"
+    out = out + "  doctor --compat [--json] what this repository is and which engine reads it\n"
+    out = out + "  rev-parse <question>...  Git's repository questions (--git-dir, --show-toplevel, ...)\n"
     out = out + "  help                 show this text\n"
     give back out
 }
@@ -19,6 +24,39 @@ task ki_has_flag(flag: word) -> bool {
         i += 1
     }
     give back false
+}
+
+-- The arguments after the command name.
+task ki_rest_args() -> List<word> {
+    pilot mut rest: List<word> = []
+    pilot mut i = 2
+    repeat while i < process::args_count() {
+        rest.push(process::arg(i))
+        i += 1
+    }
+    give back rest
+}
+
+task ki_doctor() -> int {
+    if ki_has_flag("--env") {
+        pilot keys = ki_env_keys()
+        pilot values = ki_env_values()
+        if ki_has_flag("--json") { say ki_json_envelope("doctor --env", "none", keys, values, "", "") }
+        else { io::write(ki_env_text(keys, values)) }
+        give back KI_EXIT_OK
+    }
+    if ki_has_flag("--compat") {
+        pilot repo = ki_discover(".")
+        pilot keys = ki_compat_keys()
+        pilot values = ki_compat_values(repo)
+        pilot mut code = ""
+        if repo.status != KI_REPO_OK { code = "repository-" + ki_repo_status_name(repo.status) }
+        if ki_has_flag("--json") { say ki_json_envelope("doctor --compat", "git", keys, values, code, repo.message) }
+        else { io::write(ki_env_text(keys, values)) }
+        give back ki_compat_exit(repo)
+    }
+    io::write_err("ki doctor: say what to check: --env or --compat\n")
+    give back KI_EXIT_USAGE
 }
 
 task main() -> int {
@@ -35,17 +73,8 @@ task main() -> int {
         io::write(ki_usage())
         give back KI_EXIT_OK
     }
-    if command == "doctor" {
-        if not ki_has_flag("--env") {
-            io::write_err("ki doctor: only --env is implemented so far\n")
-            give back KI_EXIT_USAGE
-        }
-        pilot keys = ki_env_keys()
-        pilot values = ki_env_values()
-        if ki_has_flag("--json") { say ki_env_json(keys, values) }
-        else { io::write(ki_env_text(keys, values)) }
-        give back KI_EXIT_OK
-    }
+    if command == "doctor" { give back ki_doctor() }
+    if command == "rev-parse" { give back ki_rev_parse(ki_discover("."), ki_rest_args()) }
     io::write_err("ki: unknown command '" + command + "'\n" + ki_usage())
     give back KI_EXIT_USAGE
 }

@@ -1,5 +1,6 @@
 use std::test::{test_assert, test_assert_int, test_assert_word}
-use self::kienv::{ki_find_in_dirs, ki_strip_ansi, ki_git_version_from_line, ki_freak_version_from_line, ki_env_keys, ki_env_text, ki_env_json}
+use self::kienv::{ki_find_in_dirs, ki_strip_ansi, ki_git_version_from_line, ki_freak_version_from_line, ki_env_keys, ki_env_text}
+use self::kicore::{ki_json_envelope}
 
 task main() {
     test_assert_word("strip ansi", "freak 0.16.1 (Afterburner)", ki_strip_ansi("\x1b[38;2;255;100;200mfreak\x1b[0m \x1b[1;37m0.16.1\x1b[0m \x1b[2m(Afterburner)\x1b[0m"))
@@ -14,9 +15,12 @@ task main() {
     pilot values = ["a", "b"]
     pilot two = ["k1", "k2"]
     test_assert_word("text form", "k1: a\nk2: b\n", ki_env_text(two, values))
-    pilot json = ki_env_json(two, values)
+    pilot json = ki_json_envelope("doctor --env", "none", two, values, "", "")
     test_assert("json schema", json.starts_with("{\"schema\":1,"))
     test_assert("json fields", json.contains("\"result\":{\"k1\":\"a\",\"k2\":\"b\"}"))
+    test_assert("no errors", json.ends_with("\"errors\":[]}"))
+    pilot failed = ki_json_envelope("x", "git", two, values, "repository-none", "a \"b\"")
+    test_assert("typed error", failed.ends_with("\"errors\":[{\"code\":\"repository-none\",\"message\":\"a \\\"b\\\"\"}]}"))
 
     -- PATH lookup skips a directory and a non-executable file that share
     -- the tool's name, like a shell would (POSIX only: Windows has no x bit).
